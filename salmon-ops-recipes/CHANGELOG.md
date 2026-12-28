@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+* `SreBox.SmallMachine` (new), `SreBox.MinimalImage.imageWith`: a small machine whose supervisor is salmon, which brings the
+  network up and then runs one program. A machine disk can name servers to resolve with (`machine_nameservers`).
 * `SreBox.MinimalImage` (new): machine images for one stateless job without a distribution, a shell or a login, from pinned
   inputs, with the list of every file read back from the finished disk.
 * `SreBox.ThrowawayVms` (new): a machine that gives out virtual machines over a unix socket, each gone with its caller's

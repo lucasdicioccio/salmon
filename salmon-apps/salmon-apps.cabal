@@ -184,6 +184,16 @@ executable salmon-minimal-image
     ghc-options:      -threaded
     default-language: Haskell2010
 
+-- The supervisor of a machine that salmon runs (SreBox.SmallMachine), linked
+-- statically for an image; and `config network` on any Linux machine.
+executable salmon-machine
+    main-is:          SmallMachineApp.hs
+    build-depends:    base >=4.16.3.0 && <4.22
+                    , salmon-ops-recipes ^>=0.5.0.0
+    hs-source-dirs:   app
+    ghc-options:      -threaded
+    default-language: Haskell2010
+
 executable salmon-pgpair
     main-is:          PgPairApp.hs
     build-depends:    base >=4.16.3.0 && <4.22
@@ -343,6 +353,7 @@ test-suite salmon-apps-test
                     , Test.ReportHairpinSpec
                     , Test.ReportInboundSpec
                     , Test.ReportSpec
+                    , Test.SmallMachineNetworkSpec
     build-depends:    base >=4.16.3.0 && <4.22
                     , QuickCheck >=2.18.0.0 && <2.20
                     , aeson >=2.2.5.1 && <2.4
@@ -366,8 +377,9 @@ test-suite salmon-apps-test
                     , time ^>=1.12.2
                     , unix ^>=2.8.7.0
     -- puts both binaries on the PATH of `cabal test`, for the opt-in real-GCP
-    -- tier (Test.GcpLive); it runs them as children, with an environment of its own
-    build-tool-depends: salmon-apps:salmon-gcp-toy, salmon-apps:salmon-cloudrun
+    -- tier (Test.GcpLive); it runs them as children, with an environment of its own.
+    -- And salmon-machine, for Test.SmallMachineNetworkSpec
+    build-tool-depends: salmon-apps:salmon-gcp-toy, salmon-apps:salmon-cloudrun, salmon-apps:salmon-machine
     ghc-options:      -Wall
     default-language: Haskell2010
     default-extensions: OverloadedStrings

@@ -2,13 +2,14 @@
 # In a throwaway machine, after the build: what the tests that boot salmon-init need and its image
 # does not have. Called by remote-build-inside.sh, for remote-build.sh --init-tests.
 #
-#   init-tests.sh boot|all PROGRAMS ENV CABAL_OPTION...     from the root of the source
+#   init-tests.sh boot|all|machine PROGRAMS ENV CABAL_OPTION...     from the root of the source
 #
 # PROGRAMS has the built programs; the tests' variables are written to ENV, for the shell.
 #
 # boot: a static salmon-init, and the Debian tree that Test.InitBootVmSpec boots (some minutes).
 # all:  also a static busybox and the static fixtures of Test.InitReattachVmSpec and
 #       Test.FollowSwitchVmSpec: salmon compiled once more (longer).
+# machine: only a static salmon-machine, for Test.SmallMachineVmSpec.
 # Uses sudo: not for a machine that is kept.
 set -uo pipefail
 WHAT=$1 PROGRAMS=$2 ENV=$3
@@ -56,6 +57,22 @@ fixtures() {
   df -h / | tail -n 1
 }
 
+# as the guide says it (resources/minimal-image.md)
+machine() {
+  local out=${ENV%/*}/static
+  local cabal=("${CABAL[@]}" "--builddir=$out" --enable-executable-static)
+  cabal build "${cabal[@]}" salmon-machine &&
+    strip -o "$HOME/salmon-machine" "$(cabal list-bin "${cabal[@]}" salmon-machine | tail -n 1)" || return
+  # the images need the room
+  rm -rf "$out"
+  echo "export SALMON_MACHINE_STATIC=$HOME/salmon-machine" >>"$ENV"
+  ls -l "$HOME/salmon-machine" && df -h / | tail -n 1
+}
+
+if [ "$WHAT" = machine ]; then
+  machine
+  exit
+fi
 salmon_init && tree || exit
 [ "$WHAT" = all ] || exit 0
 busybox && fixtures

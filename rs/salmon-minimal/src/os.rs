@@ -83,7 +83,7 @@ impl Drop for Socket {
 
 /// Send `bytes` and wait until each of `acks` has been acknowledged. The first
 /// error ends it.
-fn talk(protocol: libc::c_int, bytes: &[u8], acks: &[u32]) -> Step<()> {
+pub fn talk(protocol: libc::c_int, bytes: &[u8], acks: &[u32]) -> Step<()> {
     // SAFETY: plain system calls on a descriptor owned here, with buffers that
     // outlive them.
     unsafe {

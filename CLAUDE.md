@@ -28,7 +28,7 @@ Dependency direction is strictly `salmon-core` ← `salmon-ops` ← `salmon-ops-
   capability/DNS probes), `salmon-fleet` (status fold, `keygen`, `sign`), `salmon-tui` (brick
   client of `serve --http`), `salmon-docs-sync`, `salmon-gcp-toy`, `salmon-cloudrun` (a Cloud Run turnup from one JSON file),
   `salmon-openbao` (an OpenBao store whose holders alone can open it),
-  `salmon-minimal-image` (a machine image for one stateless job), `salmon-publish` (a laptop's experiments behind one shared sign-in),
+  `salmon-minimal-image` (a machine image for one stateless job), `salmon-machine` (its supervisor when salmon runs it), `salmon-publish` (a laptop's experiments behind one shared sign-in),
   `salmon-control-plane` (a Postgres pair or a Patroni cluster, bouncers, app instances, nginx LBs and DNS from one JSON file),
   `salmon-toy-qemu-pg-ha`, `salmon-toy-clickhouse` (Keeper, a replicated cluster, migrations, backups and a
   restore drill, under rootless podman), `salmon-microdns-zone` (one delegated DNS zone
@@ -254,6 +254,7 @@ Details for each are in `resources/module-notes.md` under the same names.
 | WireGuard mesh, UPnP port mapping, NetBird peer | `SreBox.WireGuardMesh`, `Nodes/{PortMapping,Netbird}.hs` | `specs/wireguard-mesh.md` |
 | qemu harness and live demo, guest trees built without root | `salmon-apps/src/QemuPgHaToy.hs`, `Test.PostgresVms`, `Nodes/Debian/RootlessTree.hs` | `specs/qemu-test-vms.md` |
 | Minimal machine image for one stateless job | `SreBox.MinimalImage`, `rs/salmon-minimal/`, `Test.MinimalImage{,Vm}Spec` | `specs/minimal-image.md`, `resources/minimal-image.md` |
+| Network interface nodes over netlink (no `ip`), a small machine that salmon runs | `Nodes/NetInterface.hs`, `Builtin/Netlink.hs`, `SreBox.SmallMachine`, `Test.SmallMachine{,Vm,Network}Spec` | `specs/minimal-image.md` |
 | Rust clients of `serve --http` (experimental) | `rs/salmon-serve-client/`, `rs/salmon-gpui/`, `rs/fixtures/` | |
 | agents-exe as a service behind the shared sign-in, its sessions in containers, `salmon-sites config agents` | `SreBox.AgentsExe`, `SreBox.AgentsExe.Sessions`, `Nginx.Edge` (`edge_sockets`), `SreBox.PublicSites` (`AgentsHere`) | `resources/salmon-apps.md` |
 | Tunnel join kit (Rust, user-space WireGuard) | `rs/salmon-tunnel-kit/`, `rs/fixtures/join.json` | `specs/self-hosted-tunnel.md` |

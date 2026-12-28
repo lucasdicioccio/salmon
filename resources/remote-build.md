@@ -178,7 +178,12 @@ scripts/remote-build.sh --vm --qemu-tests --init-tests all \
   -p '$0 ~ /salmon-init boot/ || $0 ~ /services survive/ || $0 ~ /the supervisor replaced by/'
 ```
 
-The programs that `all` adds are linked statically against the machine's glibc, not musl as `salmon-guest-fixtures --static` does: that one
+```sh
+# the image whose supervisor is salmon
+scripts/remote-build.sh --vm --qemu-tests --init-tests machine -p '/small machine run by salmon/'
+```
+
+The programs that `all` and `machine` add are linked statically against the machine's glibc, not musl as `salmon-guest-fixtures --static` does: that one
 brings a GHC of its own, for which the machine's disk is too small.
 
 ### Still left out in a machine

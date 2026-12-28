@@ -9,8 +9,8 @@ use salmon_init::json::{self, Json};
 use salmon_minimal::machine::{self, base64, Secret, MAGIC};
 use salmon_minimal::netlink::{attr, configure, error_code, messages, replace_rules};
 use salmon_minimal::report::{
-    clean, is_full, mount_problems, oom_kills, redact, status, HealthState, JobState, Lines,
-    Numbers, Quota, Seen, MAX_LINE, MIN_REDACTED,
+    clean, is_full, mount_problems, oom_kills, read_turn, redact, status, write_turn, HealthState,
+    JobState, Lines, Numbers, Quota, Seen, MAX_LINE, MIN_REDACTED,
 };
 use salmon_minimal::rules::{allows, rules, Chain, Packet, ROOT};
 use salmon_minimal::spec::{self, Network, Outgoing, Protocol, Sink, Spec};
@@ -74,6 +74,10 @@ fn the_fixtures_machines_are_read() {
     assert!(!format!("{m:?}").contains("horse"));
     let bare = machine::parse(all[1].render().as_bytes()).unwrap();
     assert_eq!((bare.gateway, bare.secrets.len()), (None, 0));
+    assert_eq!(bare.nameservers, Vec::<Ipv4Addr>::new());
+    let naming = machine::parse(all[2].render().as_bytes()).unwrap();
+    let servers = [Ipv4Addr::new(10, 0, 2, 3), Ipv4Addr::new(192, 0, 2, 53)];
+    assert_eq!(naming.nameservers, servers);
 }
 
 #[test]
@@ -107,6 +111,18 @@ fn encode(bytes: &[u8]) -> String {
 }
 
 proptest! {
+    /// What a runner leaves is what the next one finds; the end is one line.
+    #[test]
+    fn a_turn_is_handed_on(starts in any::<u64>(), end in proptest::option::of("[ -~]{1,40}")) {
+        let text = write_turn(starts, end.as_deref());
+        prop_assert_eq!(read_turn(&text), (starts, end));
+    }
+
+    #[test]
+    fn a_broken_turn_is_the_first(text in "[^0-9+].{0,20}") {
+        prop_assert_eq!(read_turn(&text), (0, None));
+    }
+
     #[test]
     fn base64_reads_what_was_encoded(bytes in proptest::collection::vec(any::<u8>(), 0..80)) {
         prop_assert_eq!(base64(&encode(&bytes)), Some(bytes));

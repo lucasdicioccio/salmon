@@ -54,6 +54,23 @@ pub fn clean(line: &[u8]) -> String {
     out
 }
 
+/// What one runner leaves for the next: how often the job was started, and how
+/// it ended last. Two lines.
+pub fn write_turn(starts: u64, last_end: Option<&str>) -> String {
+    let end = last_end.unwrap_or("").replace('\n', " ");
+    format!("{starts}\n{end}\n")
+}
+
+/// Anything else counts as the first.
+pub fn read_turn(text: &str) -> (u64, Option<String>) {
+    let mut lines = text.lines();
+    let Some(starts) = lines.next().and_then(|l| l.parse().ok()) else {
+        return (0, None);
+    };
+    let end = lines.next().filter(|l| !l.is_empty());
+    (starts, end.map(str::to_string))
+}
+
 /// Cuts a stream into lines; one that does not end is cut at [`Lines::MAX`].
 #[derive(Default)]
 pub struct Lines {

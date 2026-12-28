@@ -73,6 +73,67 @@ Another hypervisor must offer UEFI without secure boot, virtio disks, one virtio
 serial port; only qemu was tried. 256 MB of memory were enough for a job limited to 64 MB. The disks' order
 does not matter.
 
+## A machine that salmon runs
+
+The same kernel and the same program, with salmon in place of the small supervisor: salmon brings the network
+up with its nodes, has PID 1 start the program in its limits, and puts back what goes missing. It is a first
+step to a machine that runs what it is told to; today that is one program, declared in the image. It is
+larger and starts later, and more code runs as root:
+[the spec](../specs/minimal-image.md#a-machine-that-salmon-runs) says what that changes.
+
+First the static supervisor. On a Debian with GHC, libc's static libraries and libgmp's are enough
+(`libc6-dev`, `libgmp-dev`, `zlib1g-dev`); it takes as long as a build of salmon:
+
+```sh
+cabal build salmon-minimal-image
+cabal build --builddir=dist-static --enable-executable-static salmon-machine
+t=$(cabal list-bin salmon-minimal-image)
+strip -o salmon-machine "$(cabal list-bin --builddir=dist-static --enable-executable-static salmon-machine)"
+m=$PWD/salmon-machine
+```
+
+Then the image, and a disk for one machine, from the checkout:
+
+```sh
+$t config image --out ~/minimal --supervisor "$m" | $t run up          # the stand-in job; or --declaration
+$t config machine --disk ~/minimal/one.img --address 10.0.2.15/24 --gateway 10.0.2.2 --nameserver 10.0.2.3 | $t run up
+```
+
+The image is `~/minimal/images/standin-salmon/image.raw`. Start it as the other one:
+
+```sh
+cd ~/minimal
+exec qemu-system-x86_64 -name standin -machine q35 -m 256 -smp 1 -enable-kvm -cpu host \
+  -nodefaults -display none -sandbox on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny \
+  -bios kernel/OVMF.fd \
+  -drive if=none,id=image,format=raw,readonly=on,file=images/standin-salmon/image.raw \
+  -device virtio-blk-pci,drive=image,bootindex=0 \
+  -drive if=none,id=machine,format=raw,readonly=on,file=one.img \
+  -device virtio-blk-pci,drive=machine \
+  -netdev user,id=net,hostfwd=tcp:127.0.0.1:8080-:8080 \
+  -device virtio-net-pci,netdev=net,romfile= \
+  -device virtio-rng-pci -serial stdio
+```
+
+A second machine is a second disk with another address, and the same image. On one network each card needs a
+hardware address of its own (`-device virtio-net-pci,...,mac=52:54:00:00:00:16`).
+
+On the console, lines of `salmon-machine:` say what salmon does to the network, `serve:` what it thinks, `salmon-minimal:` and
+`job:` are the program's, as before. An address or a program that goes missing is noticed within a minute, mostly sooner.
+
+### The network nodes on another machine
+
+`salmon-machine` sets up an interface of any Linux machine, as root:
+
+```sh
+salmon-machine config network --interface eth1 --address 10.0.0.2/24 | sudo salmon-machine run up
+```
+
+`--gateway`, `--nameserver`, `--mtu` and `--hardware-address` (in place of `--interface`) are there too. `run down` removes what
+it added. An interface with an address of somebody else's, a default route or a `resolv.conf` that salmon did not make, and an
+address with an SSH session on it are refused, unless `--take-over` is given. In a graph of one's own the nodes
+are in `Salmon.Builtin.Nodes.NetInterface`.
+
 ## Look after it
 
 The console tells what happens, and the status goes there and to the sink as JSON: whether the job runs,

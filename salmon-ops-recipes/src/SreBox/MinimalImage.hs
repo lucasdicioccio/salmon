@@ -28,6 +28,7 @@ module SreBox.MinimalImage (
     Sink (..),
     ImageFile (..),
     problems,
+    specProblems,
     standIn,
 
     -- * A machine
@@ -36,6 +37,9 @@ module SreBox.MinimalImage (
     renderMachineDocument,
     renderMachineDisk,
     machineDisk,
+    MachineDocument (..),
+    machineDocumentLength,
+    parseMachineDocument,
 
     -- * Starting it
     Start (..),
@@ -45,8 +49,11 @@ module SreBox.MinimalImage (
     Build (..),
     Report (..),
     Flavour (..),
+    Supervisor (..),
     image,
+    imageWith,
     imageDir,
+    imageDirWith,
     programsDir,
     kernelDir,
     programs,
@@ -65,6 +72,9 @@ module SreBox.MinimalImage (
     readManifest,
     GuestFile (..),
     guestFiles,
+    guestFilesWith,
+    programFile,
+    salmonBootDocument,
 
     -- * Pins and scripts
     rustImage,
@@ -79,16 +89,18 @@ module SreBox.MinimalImage (
     diskScript,
     podmanArgs,
     supervisorConf,
+    salmonConf,
+    runnerPath,
 ) where
 
 import Control.Exception (IOException, throwIO, try)
 import Control.Monad (forM, forM_, unless)
 import Crypto.Hash.SHA256 (hash, hashlazy)
-import Data.Aeson (FromJSON (..), ToJSON (..), object, withObject, withText, (.:), (.=))
+import Data.Aeson (FromJSON (..), ToJSON (..), object, withObject, withText, (.!=), (.:), (.:?), (.=))
 import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.Key as Key
 import qualified Data.Aeson.KeyMap as KeyMap
-import Data.Aeson.Types (Parser)
+import Data.Aeson.Types (Parser, parseMaybe)
 import Data.Bits (shiftR, (.&.))
 import qualified Data.ByteString as ByteString
 import qualified Data.ByteString.Base16 as Base16
@@ -111,12 +123,15 @@ import System.Posix.Types (FileMode)
 import System.Process (proc)
 
 import Salmon.Actions.UpDown (CheckResult (..))
+import qualified Salmon.Actions.Follow as Follow
 import Salmon.Builtin.Extension
+import Salmon.Builtin.Netlink (netmask, parseIPv4)
 import Salmon.Builtin.Nodes.Binary (Binary, Command (..))
 import qualified Salmon.Builtin.Nodes.Binary as Binary
 import qualified Salmon.Builtin.Nodes.Filesystem as FS
 import qualified Salmon.Builtin.Nodes.InitImage as InitImage
 import qualified Salmon.Builtin.Nodes.Podman as Podman
+import qualified Salmon.Builtin.Nodes.SalmonInit.Protocol as Protocol
 import Salmon.Op.Ref (mkRef)
 import Salmon.Reporter
 import SreBox.GuestFixtures (builderBase)
@@ -419,13 +434,7 @@ standIn b =
 -- Addresses
 
 ipv4 :: Text -> Maybe Word32
-ipv4 t = case mapM octet (Text.splitOn "." t) of
-    Just [a, b, c, d] -> Just (((a * 256 + b) * 256 + c) * 256 + d)
-    _ -> Nothing
-  where
-    octet x = case Text.decimal x of
-        Right (n, "") | Text.length x <= 3, n <= (255 :: Int), x == tshow n -> Just (fromIntegral n)
-        _ -> Nothing
+ipv4 = parseIPv4
 
 addressAndPrefix :: Text -> Maybe (Word32, Int)
 addressAndPrefix t = case Text.splitOn "/" t of
@@ -433,7 +442,7 @@ addressAndPrefix t = case Text.splitOn "/" t of
     _ -> Nothing
 
 mask :: Int -> Word32
-mask p = if p <= 0 then 0 else maxBound - (maxBound `shiftR` min 32 p)
+mask = netmask
 
 -------------------------------------------------------------------------------
 -- A machine
@@ -447,11 +456,21 @@ data Machine = Machine
     , machine_gateway :: Maybe Text
     , machine_secrets :: [(Text, FilePath)]
     -- ^ the job finds each at @\/secrets\/NAME@
+    , machine_nameservers :: [Text]
+    -- ^ whom to ask for names; only for an image that salmon runs ('RunBySalmon')
     }
-    deriving (Eq, Show, Generic)
+    deriving (Eq, Show)
 
-instance FromJSON Machine
-instance ToJSON Machine
+-- | Without the name servers when there are none, as before there were any.
+instance ToJSON Machine where
+    toJSON m =
+        object $
+            ["machine_address" .= m.machine_address, "machine_gateway" .= m.machine_gateway, "machine_secrets" .= m.machine_secrets]
+                <> ["machine_nameservers" .= m.machine_nameservers | not (null m.machine_nameservers)]
+
+instance FromJSON Machine where
+    parseJSON = withObject "Machine" $ \o ->
+        Machine <$> o .: "machine_address" <*> o .:? "machine_gateway" <*> o .: "machine_secrets" <*> o .:? "machine_nameservers" .!= []
 
 machineProblems :: Machine -> [Text]
 machineProblems m =
@@ -462,6 +481,8 @@ machineProblems m =
           , not (maybe False (\((a, p), i) -> a .&. mask p == i .&. mask p) ((,) <$> at <*> ipv4 g))
           ]
         , ["secret " <> n <> ": not a file name of a-z, 0-9, ., _ and -" | (n, _) <- m.machine_secrets, not (secretName n)]
+        , ["name server: " <> n <> " is not A.B.C.D" | n <- m.machine_nameservers, isNothing (ipv4 n)]
+        , ["at most three name servers" | length m.machine_nameservers > 3]
         , ["two secrets of one name" | Map.size (Map.fromList m.machine_secrets) /= length m.machine_secrets]
         ]
   where
@@ -472,11 +493,57 @@ machineProblems m =
 -- | The JSON on a machine disk, given the secrets' bytes.
 renderMachineDocument :: Machine -> [(Text, ByteString.ByteString)] -> Aeson.Value
 renderMachineDocument m secrets =
-    object
+    object $
         [ "address" .= m.machine_address
         , "gateway" .= m.machine_gateway
         , "secrets" .= KeyMap.fromList [(Key.fromText n, Text.decodeUtf8 (Base64.encode b)) | (n, b) <- secrets]
         ]
+            <> ["nameservers" .= m.machine_nameservers | not (null m.machine_nameservers)]
+
+{- | What salmon reads off a machine disk when it is the supervisor
+("SreBox.SmallMachine"). That there are secrets is the runner's business: here
+they are not even kept.
+-}
+data MachineDocument = MachineDocument
+    { document_address :: Text
+    , document_gateway :: Maybe Text
+    , document_nameservers :: [Text]
+    }
+    deriving (Eq, Show)
+
+machineMagic :: ByteString.ByteString
+machineMagic = "SALMON-MACHINE1\n"
+
+{- | How long the JSON of a disk that begins with these 20 bytes is.
+'Nothing': it is not a machine disk.
+-}
+machineDocumentLength :: ByteString.ByteString -> Maybe (Either Text Int)
+machineDocumentLength headBytes = case ByteString.stripPrefix machineMagic headBytes of
+    Nothing -> Nothing
+    Just rest
+        | ByteString.length rest >= 4, n <= 1024 * 1024 -> Just (Right n)
+        | otherwise -> Just (Left "the machine disk says it is larger than it may be")
+      where
+        n = ByteString.foldl' (\acc b -> acc * 256 + fromIntegral b) 0 (ByteString.take 4 rest)
+
+{- | As strict as the runner, but for @weaken@, which is the runner's to refuse.
+No error quotes what it read: there are secrets in it.
+-}
+parseMachineDocument :: ByteString.ByteString -> Either Text MachineDocument
+parseMachineDocument bytes = case Aeson.decodeStrict bytes of
+    Just (Aeson.Object o)
+        | any (`notElem` ["address", "gateway", "secrets", "nameservers", "weaken"]) (map Key.toText (KeyMap.keys o)) || not (KeyMap.member "secrets" o) ->
+            Left "the machine disk: its fields are not address, gateway, secrets and maybe nameservers"
+        | Just d <- parseMaybe fields o
+        , ps@(_ : _) <- machineProblems (Machine d.document_address d.document_gateway [] d.document_nameservers) ->
+            Left ("the machine disk: " <> Text.intercalate "; " (map (Text.takeWhile (/= ':')) ps) <> " is not as it should be")
+        | Just d <- parseMaybe fields o
+        , not (KeyMap.member "nameservers" o && null d.document_nameservers) ->
+            Right d
+        | otherwise -> Left "the machine disk: a field is not of its kind"
+    _ -> Left "the machine disk: not JSON as expected"
+  where
+    fields o = MachineDocument <$> o .: "address" <*> o .: "gateway" <*> o .:? "nameservers" .!= []
 
 {- | The disk: 16 bytes that name it, the length, the JSON, zeros up to a
 sector. @Left@ when the supervisor would find it too large.
@@ -488,7 +555,7 @@ renderMachineDisk document
   where
     json = LByteString.toStrict (Aeson.encode document)
     n = ByteString.length json
-    bytes = ByteString.concat ["SALMON-MACHINE1\n", ByteString.pack [fromIntegral (n `shiftR` s .&. 255) | s <- [24, 16, 8, 0]], json]
+    bytes = ByteString.concat [machineMagic, ByteString.pack [fromIntegral (n `shiftR` s .&. 255) | s <- [24, 16, 8, 0]], json]
 
 {- | A machine disk at this path, for its owner alone. It holds the secrets as
 they are: keep it as one keeps them. They are read when the node runs, and are
@@ -505,6 +572,7 @@ machineDisk path m =
                 , "mode 0600: it holds the secrets"
                 ]
                     <> ["secret " <> n <> " from " <> Text.pack p | (n, p) <- m.machine_secrets]
+                    <> ["name servers " <> Text.unwords m.machine_nameservers | not (null m.machine_nameservers)]
             , ref = mkRef "minimal-image-machine-disk" path
             , check = do
                 r <- try (sameAsThere =<< wanted)
@@ -836,12 +904,32 @@ data Flavour
       ForTests
     deriving (Eq, Show, Bounded, Enum)
 
+{- | What PID 1 keeps running beside the job.
+
+'Small' is the Rust supervisor: half a megabyte that does this one job.
+'RunBySalmon' is salmon ("SreBox.SmallMachine"), from this static program: it sets
+up the network and has PID 1 start the job, which the Rust program still holds
+in its limits.
+-}
+data Supervisor
+    = Small
+    | RunBySalmon FilePath
+    deriving (Eq, Show, Generic)
+
+instance FromJSON Supervisor
+instance ToJSON Supervisor
+
 programsDir, kernelDir :: Build -> FilePath
 programsDir b = b.build_out </> "programs"
 kernelDir b = b.build_out </> "kernel"
 
 imageDir :: Build -> Text -> FilePath
-imageDir b name = b.build_out </> "images" </> Text.unpack name
+imageDir = imageDirWith Small
+
+-- | Beside the other of the same name, so that both can be there.
+imageDirWith :: Supervisor -> Build -> Text -> FilePath
+imageDirWith Small b name = b.build_out </> "images" </> Text.unpack name
+imageDirWith (RunBySalmon _) b name = b.build_out </> "images" </> Text.unpack name <> "-salmon"
 
 data Report
     = Tools !Podman.Report
@@ -925,7 +1013,11 @@ unless they are exactly the declared ones, with the bytes of their sources,
 there is no new image.
 -}
 image :: Reporter Report -> Track' (Binary "podman") -> Flavour -> Build -> Declaration -> Op
-image r podman flavour b d =
+image = imageWith Small
+
+-- | 'image' with the supervisor of one's choice.
+imageWith :: Supervisor -> Reporter Report -> Track' (Binary "podman") -> Flavour -> Build -> Declaration -> Op
+imageWith supervisor r podman flavour b d =
     Binary.withBinaryWith Binary.streamed podman podmanRun (Run args) $ \build ->
         op "minimal-image" (deps [programs r podman b, kernel r podman b, FS.sharedDir (FS.Directory dir)]) $ \actions ->
             actions
@@ -938,7 +1030,7 @@ image r podman flavour b d =
                 , ref = mkRef "minimal-image" dir
                 , check = checkImage
                 , up = do
-                    failWith (problems d)
+                    failWith (problems d <> supervisorProblems supervisor d)
                     removePathForcibly work
                     createDirectoryIfMissing True tree
                     let dirs = treeDirs files
@@ -965,10 +1057,10 @@ image r podman flavour b d =
                 , down = mapM_ removePathForcibly [work, dir </> "image.raw", dir </> "manifest.json"]
                 }
   where
-    dir = imageDir b d.decl_spec.image_name
+    dir = imageDirWith supervisor b d.decl_spec.image_name
     work = dir </> "work"
     tree = work </> "tree"
-    files = guestFiles flavour b d
+    files = guestFilesWith supervisor flavour b d
     args = podmanArgs False [(work, "/work")] toolsTag ["sh", "-c", diskScript]
     madeWith = sha256Text (toolsTag <> diskScript)
     checkImage = do
@@ -996,30 +1088,81 @@ g_path g = g.g_placement.placementTarget
 
 -- | Every file of the root: ours, then the job's.
 guestFiles :: Flavour -> Build -> Declaration -> [GuestFile]
-guestFiles flavour b d =
-    [ GuestFile (InitImage.initPlacement (programsDir b </> "salmon-init")) ("rs/salmon-init, " <> with)
-    , GuestFile (host supervisorPath supervisor 0o755) ("rs/salmon-minimal, " <> with)
-    , GuestFile (InitImage.Placement (InitImage.Literal supervisorConf) "/etc/salmon-init.conf" 0o644) "written by SreBox.MinimalImage"
-    , GuestFile (InitImage.Placement (InitImage.Literal spec) "/etc/salmon-minimal.json" 0o644) "the declaration"
-    ]
+guestFiles = guestFilesWith Small
+
+guestFilesWith :: Supervisor -> Flavour -> Build -> Declaration -> [GuestFile]
+guestFilesWith supervisor flavour b d =
+    ours
         <> [GuestFile (host f.file_path f.file_from (if f.file_executable then 0o755 else 0o644)) f.file_origin | f <- d.decl_files]
   where
+    ours = case supervisor of
+        Small ->
+            [ GuestFile (InitImage.initPlacement (programsDir b </> "salmon-init")) ("rs/salmon-init, " <> with)
+            , GuestFile (host supervisorPath runner 0o755) ("rs/salmon-minimal, " <> with)
+            , written "/etc/salmon-init.conf" supervisorConf "written by SreBox.MinimalImage"
+            , written "/etc/salmon-minimal.json" spec "the declaration"
+            ]
+        RunBySalmon program ->
+            [ GuestFile (InitImage.initPlacement (programsDir b </> "salmon-init")) ("rs/salmon-init, " <> with)
+            , GuestFile (host salmonPath program 0o755) "salmon-machine, from this repository, static"
+            , GuestFile (host runnerPath runner 0o755) ("rs/salmon-minimal, " <> with)
+            , written "/etc/salmon-init.conf" salmonConf "written by SreBox.MinimalImage"
+            , written "/etc/salmon-init.json" (asText (salmonBootDocument d.decl_spec.image_name)) "written by SreBox.MinimalImage"
+            , written (programFile d.decl_spec.image_name) spec "the declaration"
+            ]
+                -- where the runner mounts the name servers of the machine
+                <> [written resolvConf "" "empty: a place to mount on" | resolvConf `notElem` map (.file_path) d.decl_files]
+    resolvConf = "/etc/resolv.conf"
+    written path text origin = GuestFile (InitImage.Placement (InitImage.Literal text) path 0o644) origin
     host path from = InitImage.Placement (InitImage.FromHostFile from) path
     with = "static, built with " <> rustImage
-    spec = Text.decodeUtf8 (LByteString.toStrict (Aeson.encode d.decl_spec))
-    supervisor = programsDir b </> (if flavour == ForTests then "for-tests/salmon-minimal-supervisor" else "salmon-minimal-supervisor")
+    spec = asText d.decl_spec
+    asText :: (ToJSON a) => a -> Text
+    asText = Text.decodeUtf8 . LByteString.toStrict . Aeson.encode
+    runner = programsDir b </> (if flavour == ForTests then "for-tests/salmon-minimal-supervisor" else "salmon-minimal-supervisor")
+
+-- | PID 1 takes the job's name as a slot's.
+supervisorProblems :: Supervisor -> Declaration -> [Text]
+supervisorProblems Small _ = []
+supervisorProblems (RunBySalmon _) d =
+    ["the image's name: at most 32, and not one of PID 1's own, as it is a slot of PID 1's" | Text.length n > 32 || n `elem` Protocol.reservedSlots]
+  where
+    n = d.decl_spec.image_name
+
+-- | Where a machine that salmon runs has the declaration of its program.
+programFile :: Text -> FilePath
+programFile name = "/etc/salmon-programs/" <> Text.unpack name <> ".json"
+
+{- | What salmon is told at boot, in two seeds: what the machine is, and what
+it runs. Neither has an address in it: that is the machine disk's.
+-}
+salmonBootDocument :: Text -> Follow.Document
+salmonBootDocument name =
+    Follow.Document
+        { Follow.docId = name
+        , Follow.docSeeds = [Follow.SeedWords ["network"], Follow.SeedWords ["program", "--file", programFile name]]
+        , Follow.docPublished = Nothing
+        }
+
+salmonPath, runnerPath :: FilePath
+salmonPath = "/sbin/salmon-machine"
+runnerPath = "/sbin/salmon-minimal-run"
 
 supervisorPath :: FilePath
 supervisorPath = "/sbin/salmon-minimal-supervisor"
 
 -- | What PID 1 is told: the supervisor, and nothing on the console.
-supervisorConf :: Text
-supervisorConf =
+supervisorConf, salmonConf :: Text
+supervisorConf = confOf supervisorPath
+salmonConf = confOf salmonPath
+
+confOf :: FilePath -> Text
+confOf path =
     Text.unlines
         [ "[slot.console]"
         , "command = none"
         , "[slot.supervisor]"
-        , "command = " <> Text.pack supervisorPath
+        , "command = " <> Text.pack path
         ]
 
 -- | Where the kernel, PID 1 and the supervisor mount: empty in the image.

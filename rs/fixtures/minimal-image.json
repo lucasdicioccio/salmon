@@ -31,7 +31,8 @@
   ],
   "machines": [
     {"address": "10.0.2.15/24", "gateway": "10.0.2.2", "secrets": {"token": "Y29ycmVjdCBob3JzZSBiYXR0ZXJ5", "key.pem": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+P0BBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5fYGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn+AgYKDhIWGh4iJiouMjY6PkJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanqKmqq6ytrq+wsbKztLW2t7i5uru8vb6/wMHCw8TFxsfIycrLzM3Oz9DR0tPU1dbX2Nna29zd3t/g4eLj5OXm5+jp6uvs7e7v8PHy8/T19vf4+fr7/P3+/w=="}},
-    {"address": "192.0.2.7/32", "gateway": null, "secrets": {}}
+    {"address": "192.0.2.7/32", "gateway": null, "secrets": {}},
+    {"address": "10.0.2.15/24", "gateway": "10.0.2.2", "secrets": {}, "nameservers": ["10.0.2.3", "192.0.2.53"]}
   ],
   "refused_machines": [
     {"why": "a rule", "document": {"address": "10.0.2.15/24", "gateway": "10.0.2.2", "secrets": {"token": "Y29ycmVjdCBob3JzZSBiYXR0ZXJ5", "key.pem": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+P0BBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5fYGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn+AgYKDhIWGh4iJiouMjY6PkJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanqKmqq6ytrq+wsbKztLW2t7i5uru8vb6/wMHCw8TFxsfIycrLzM3Oz9DR0tPU1dbX2Nna29zd3t/g4eLj5OXm5+jp6uvs7e7v8PHy8/T19vf4+fr7/P3+/w=="}, "outgoing": []}},
@@ -41,6 +42,9 @@
     {"why": "a secret with a path", "document": {"address": "10.0.2.15/24", "gateway": "10.0.2.2", "secrets": {"../x": ""}}},
     {"why": "a hidden secret", "document": {"address": "10.0.2.15/24", "gateway": "10.0.2.2", "secrets": {".x": ""}}},
     {"why": "a secret that is not base64", "document": {"address": "10.0.2.15/24", "gateway": "10.0.2.2", "secrets": {"x": "a"}}},
-    {"why": "base64 with bits left over", "document": {"address": "10.0.2.15/24", "gateway": "10.0.2.2", "secrets": {"x": "QR=="}}}
+    {"why": "base64 with bits left over", "document": {"address": "10.0.2.15/24", "gateway": "10.0.2.2", "secrets": {"x": "QR=="}}},
+    {"why": "a name server that is a name", "document": {"address": "10.0.2.15/24", "gateway": "10.0.2.2", "secrets": {}, "nameservers": ["ns.example"]}},
+    {"why": "an empty list of name servers", "document": {"address": "10.0.2.15/24", "gateway": "10.0.2.2", "secrets": {}, "nameservers": []}},
+    {"why": "four name servers", "document": {"address": "10.0.2.15/24", "gateway": "10.0.2.2", "secrets": {}, "nameservers": ["10.0.2.3", "10.0.2.4", "10.0.2.5", "10.0.2.6"]}}
   ]
 }

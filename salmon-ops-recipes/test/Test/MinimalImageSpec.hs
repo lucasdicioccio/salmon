@@ -107,16 +107,18 @@ fixtureMachines = do
                 _ -> []
             text (String t) = Just t
             text _ = Nothing
-            m = Machine (maybe "" id (text (field "address" v))) (text (field "gateway" v)) [(n, "/x") | (n, _) <- secrets]
+            m = Machine (maybe "" id (text (field "address" v))) (text (field "gateway" v)) [(n, "/x") | (n, _) <- secrets] (case field "nameservers" v of Array a -> [t | String t <- toList a]; _ -> [])
         assertEqual "no problem" [] (machineProblems m)
         assertEqual "the same document" v (renderMachineDocument m secrets)
 
 machineRefusals :: Assertion
 machineRefusals = do
-    let good = Machine "10.0.2.15/24" (Just "10.0.2.2") [("token", "/t")]
+    let good = Machine "10.0.2.15/24" (Just "10.0.2.2") [("token", "/t")] []
         bad why m = assertEqual why 1 (length (machineProblems m))
     assertEqual "good" [] (machineProblems good)
     bad "no prefix" good{machine_address = "10.0.2.15", machine_gateway = Nothing}
+    bad "a name server that is a name" good{machine_nameservers = ["ns.example"]}
+    bad "four name servers" good{machine_nameservers = ["10.0.0.1", "10.0.0.2", "10.0.0.3", "10.0.0.4"]}
     bad "a gateway elsewhere" good{machine_gateway = Just "10.0.3.1"}
     bad "a secret with a path" good{machine_secrets = [("../x", "/t")]}
     bad "a hidden secret" good{machine_secrets = [(".x", "/t")]}
@@ -238,7 +240,7 @@ listings = do
 
 propDisk :: Property
 propDisk = forAll (ByteString.pack <$> listOf arbitrary) $ \secret ->
-    let document = renderMachineDocument (Machine "10.0.0.2/24" Nothing [("s", "/s")]) [("s", secret)]
+    let document = renderMachineDocument (Machine "10.0.0.2/24" Nothing [("s", "/s")] []) [("s", secret)]
      in case renderMachineDisk document of
             Left e -> counterexample (show e) (property False)
             Right d ->
@@ -251,7 +253,7 @@ machineDiskNode :: Assertion
 machineDiskNode = withTempDir $ \dir -> do
     let secret = "correct horse battery" :: Text
         path = dir </> "machines" </> "one.img"
-        m = Machine "10.0.2.15/24" (Just "10.0.2.2") [("token", dir </> "token")]
+        m = Machine "10.0.2.15/24" (Just "10.0.2.2") [("token", dir </> "token")] []
         node = machineDisk path m
         checked = mapM (.check) [e | e <- nodes node, "one.img" `Text.isInfixOf` e.help]
     ByteString.writeFile (dir </> "token") (Text.encodeUtf8 secret)

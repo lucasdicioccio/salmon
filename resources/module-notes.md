@@ -1446,8 +1446,8 @@ Design, threats and what a program must fulfil: `specs/minimal-image.md`. Guide:
 
 **Not run, or shown by less:**
 
-- `salmon-minimal-image` itself has not built an image: the tests run the same nodes. The guide's qemu command is compared
-  with `startArgs`, which the tests use with other paths and ports.
+- The guide's qemu command is compared with `startArgs`, which the tests use with other paths and ports. (`salmon-minimal-image`
+  itself builds an image, with the supervisor of feature `46209409`, in `Test.SmallMachineVmSpec`.)
 - No hypervisor but qemu, no real hardware, no secure boot, no arm64.
 - Two builds were on one machine, minutes apart, from one downloaded tarball. Another machine or processor was not compared.
 - A disk with something undeclared is refused by `compareEntries` in the pure tests only; no such disk was made. The order of
@@ -1458,6 +1458,51 @@ Design, threats and what a program must fulfil: `specs/minimal-image.md`. Guide:
 - `cpu_percent` was never set on a running machine. The clock, a sink that fails for long and an outage of the network were
   not tried. No outside person has looked at any of it.
 - No real program runs in it yet.
+
+## `Nodes/NetInterface.hs`, `Builtin/Netlink.hs`, `SreBox.SmallMachine`, `salmon-machine`: an interface, and a machine that salmon runs (feature `46209409`)
+
+Design, what is refused and what is missing: `specs/minimal-image.md`, "A machine that salmon runs". Guide:
+`resources/minimal-image.md`, the section of the same name.
+
+**Load-bearing**
+
+- **`Netlink.hs` starts no program and links no C.** The codec is pure and pinned byte by byte in `Test.NetInterfaceSpec`, since a
+  round trip alone would not show an error made on both sides. Little-endian machines only.
+- **What is salmon's is said by the kernel** (`IFA_PROTO` and `rtm_protocol`, 83). `down` removes nothing without it. A kernel before
+  5.18 drops the address's mark: there `down` leaves the address. Do not change the number: machines have it.
+- **The kernel removes the other addresses of a network with its first one**, and the routes with them, unless
+  `promote_secondaries` is set: `keepingOthers` sets it for as long as the removal takes, and removes nothing if it cannot.
+- **A deleted address takes the default route with it.** The two nodes come back each on its own next look.
+- **The decisions (`plan*`, `check*`) are pure over a `Kernel`** and the nodes do what they answer; a new protection goes there, with a
+  case for the machine that has not got it.
+- **Under `serve` a look comes after 0.5 s and then less and less often, at least once a minute**: that is how long an address can be missing.
+- **`net-default-route` has one `ref` for the machine**, whatever the interface: two gateways are a conflict, not two routes.
+- **The runner is the Rust supervisor** (`salmon-minimal-supervisor run FILE`): every protection of the program is that code's. It takes a
+  lock, so one program at a time, and leaves the network alone. `Test.SmallMachineVmSpec` runs the other image's checks
+  (`Test.MinimalImageVmSpec` exports them) against this one.
+- **`image` and `guestFiles` are `imageWith Small`** and render what they did; the other image is in `images/NAME-salmon`.
+- **`machine_nameservers`** is left out of the machine disk's JSON when empty, so that a runner from before reads it.
+- **The static `salmon-machine` is linked against glibc**, whose `getaddrinfo` does not work in a static binary without its shared
+  libraries. The binary uses addresses only. `--follow` with a registry's name would not work there.
+
+**Run (2026-12-28, in the containers and throwaway virtual machines of `scripts/remote-build.sh`):**
+
+- Layer 0: `Test.NetInterfaceSpec` (25 cases, 14 of them QuickCheck), `Test.SmallMachineSpec` (10, 2 of them QuickCheck), the fixture's new
+  machines in `Test.MinimalImageSpec` and `cargo test`. With the protections taken out (somebody's address, somebody's route, the
+  mark on each `down`, the login on each, the other addresses, somebody's file, a program that cannot be, a gateway elsewhere, `Always`)
+  the case for each failed.
+- Layer 2: `Test.SmallMachineNetworkSpec` (6 cases) on Debian 13, in a network namespace with dummy interfaces, against `ip`'s view.
+- Layer 3: `Test.SmallMachineVmSpec` (12 cases, `--vm --qemu-tests --init-tests machine`, about 20 minutes), twice; what each shows is in
+  the spec's table. `salmon-minimal-image` built the image by the guide's commands there, and the machine it started answered.
+
+**Not run, or shown by less:**
+
+- No real network card and no hypervisor but qemu; the interfaces were virtio cards and dummies.
+- Over a real SSH session nothing was removed or refused: the test sets `SSH_CONNECTION`, and `/proc/net/tcp` is read in pure tests.
+- The runner's lock against a second program at once, and its refusal of a machine disk with name servers when it runs alone, have no test.
+- No kernel older than 6.12, so not the one that drops the mark.
+- The interface that is missing at power-on and comes later was a dummy on Debian, not a card of the small machine.
+- IPv6 and DHCP do not exist here. Nothing follows a registry, and a document that names another program was not tried.
 
 ## `Nodes/InitImage.hs`: salmon-init image assembly, and its boot test (feature `c174f970`)
 

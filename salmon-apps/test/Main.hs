@@ -12,6 +12,7 @@ import qualified Test.ControlPlanePatroniSpec as ControlPlanePatroniSpec
 import qualified Test.ControlPlaneSpec as ControlPlaneSpec
 import qualified Test.ControlPlaneTerraformSpec as ControlPlaneTerraformSpec
 import qualified Test.DevHostSpec as DevHostSpec
+import qualified Test.SmallMachineNetworkSpec as SmallMachineNetworkSpec
 import qualified Test.ThrowawayVmsAppSpec as ThrowawayVmsAppSpec
 import qualified Test.Arm64BuildSpec as Arm64BuildSpec
 import qualified Test.GuestFixturesSpec as GuestFixturesSpec
@@ -50,6 +51,7 @@ main =
             , GuestFixturesSpec.tests
             , MinimalImageAppSpec.tests
             , InitializerSpec.tests
+            , SmallMachineNetworkSpec.tests
             , FollowRemoteSpec.tests
             , RecipesRemoteSpec.tests
             , FleetSpec.tests

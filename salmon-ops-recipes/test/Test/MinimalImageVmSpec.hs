@@ -14,11 +14,38 @@ Asked for with @SALMON_TEST_VMS=1@; needs rootless podman, @qemu-system-x86_64@
 and the network (the build downloads its pinned inputs). It builds everything
 twice, in a temporary directory: expect some 3 GB of disk and ten minutes.
 -}
-module Test.MinimalImageVmSpec (tests) where
+module Test.MinimalImageVmSpec (
+    tests,
+
+    -- * For "Test.SmallMachineVmSpec"
+    Built (..),
+    Guest (..),
+    Disk (..),
+    Setup (..),
+    Protection (..),
+    buildFor,
+    built,
+    probe,
+    weakProbe,
+    setup,
+    withSetup,
+    with,
+    protections,
+    ask,
+    job',
+    up,
+    until',
+    says,
+    latest,
+    note,
+    seconds,
+    comesBack,
+    secretNowhere,
+) where
 
 import Control.Concurrent (forkIO, killThread, threadDelay)
 import Control.Concurrent.Async (forConcurrently)
-import Control.Exception (IOException, SomeException, bracket, finally, throwIO, try)
+import Control.Exception (IOException, SomeException, bracket, finally, onException, throwIO, try)
 import Control.Monad (forM, forM_, forever, unless, void, when)
 import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.Key as Key
@@ -87,6 +114,7 @@ data Built = Built
     -- ^ a port of the host's that the job may talk to, and one it may not
     , b_closed :: Int
     , b_sink :: Int
+    , b_supervisor :: Supervisor
     }
 
 -- | 'Left' says why the cases are skipped.
@@ -94,7 +122,11 @@ with :: IO (Either String Built) -> (Built -> Assertion) -> Assertion
 with getBuilt act = getBuilt >>= either (hPutStrLn stderr . ("SKIPPED: minimal image: " <>)) act
 
 buildAll :: IO (Either String (Built, FilePath))
-buildAll = do
+buildAll = buildFor Small $ \b -> forM_ [(Serving, standIn b.b_build), (Serving, probe b), (ForTests, weakProbe b)] $ \(f, d) -> built b f d
+
+-- | The ports and the directory, and then the images; or why there are none.
+buildFor :: Supervisor -> (Built -> IO ()) -> IO (Either String (Built, FilePath))
+buildFor supervisor make = do
     optedIn <- vmTierOptedIn
     qemu <- findExecutable "qemu-system-x86_64"
     podman <- findExecutable "podman"
@@ -107,16 +139,16 @@ buildAll = do
             tmp <- getCanonicalTemporaryDirectory
             dir <- createTempDirectory tmp "salmon-minimal-image"
             (open, closed, sink) <- (,,) <$> port <*> port <*> port
-            let b = Built q (Build source dir) open closed sink
-            forM_ [(Serving, standIn b.b_build), (Serving, probe b), (ForTests, weakProbe b)] $ \(f, d) -> built f b.b_build d
+            let b = Built q (Build source dir) open closed sink supervisor
+            make b `onException` removePathForcibly dir
             pure (Right (b, dir))
   where
     port = read . Text.unpack <$> freeTcpPort
 
-built :: Flavour -> Build -> Declaration -> IO ()
-built flavour b d = do
+built :: Built -> Flavour -> Declaration -> IO ()
+built b flavour d = do
     begun <- getMonotonicTime
-    trace <- runUpCapturing (image said podmanTrack flavour b d)
+    trace <- runUpCapturing (imageWith b.b_supervisor said podmanTrack flavour b.b_build d)
     ended <- getMonotonicTime
     let failures = [Text.unpack act.shorthand <> ": " <> show e | UpDown.Failed act e <- trace]
     unless (null failures) $ assertFailure ("not built: " <> Text.unpack d.decl_spec.image_name <> ": " <> unlines failures)
@@ -196,10 +228,30 @@ data Disk = NoDisk | DiskWith [Text]
 takes everything away again.
 -}
 withMachine :: Built -> Text -> Disk -> (Guest -> IO a) -> IO a
-withMachine b name disk act = withSocketDir $ \dir -> do
-    let img = imageDir b.b_build name </> "image.raw"
+withMachine b name disk = withSetup b (setup name disk)
+
+-- | One machine: its image, its disk, its address and how it is connected.
+data Setup = Setup
+    { s_name :: Text
+    , s_disk :: Disk
+    , s_address :: Text
+    , s_nameservers :: [Text]
+    , s_network :: [Text] -> [Text]
+    -- ^ what becomes of qemu's arguments
+    , s_host :: Bool
+    -- ^ with the host's ports served, which one machine alone can have
+    }
+
+setup :: Text -> Disk -> Setup
+setup name disk = Setup name disk "10.0.2.15" [] id True
+
+withSetup :: Built -> Setup -> (Guest -> IO a) -> IO a
+withSetup b s act = withSocketDir $ \dir -> do
+    let name = s.s_name
+        disk = s.s_disk
+        img = imageDirWith b.b_supervisor b.b_build name </> "image.raw"
         machinePath = dir </> "machine.img"
-        document = renderMachineDocument (Machine "10.0.2.15/24" (Just "10.0.2.2") [("token", "")]) [("token", Text.encodeUtf8 secretText)]
+        document = renderMachineDocument (Machine (s.s_address <> "/24") (Just "10.0.2.2") [("token", "")] s.s_nameservers) [("token", Text.encodeUtf8 secretText)]
         weakened names = case document of
             Aeson.Object o | not (null names) -> Aeson.Object (KeyMap.insert "weaken" (Aeson.toJSON names) o)
             v -> v
@@ -223,14 +275,15 @@ withMachine b name disk act = withSocketDir $ \dir -> do
         monitor = dir </> "monitor"
         console = dir </> "console.log"
         args =
-            startArgs start
+            s.s_network (startArgs start)
                 <> ["-chardev", "socket,id=con,path=" <> Text.pack (dir </> "console") <> ",server=on,wait=off,logfile=" <> Text.pack console]
                 <> ["-monitor", "unix:" <> Text.pack monitor <> ",server=on,wait=off"]
         readConsole = either (\(_ :: IOException) -> "") id <$> try (ByteString.readFile console)
         keep request = case Aeson.decodeStrict (snd (headAndBody request)) of
             Just v -> atomicModifyIORef' statuses (\vs -> (v : vs, ()))
             Nothing -> pure ()
-    listening b.b_open (const (pure ())) . listening b.b_closed (const (pure ())) . listening b.b_sink keep $ do
+        served = if s.s_host then listening b.b_open (const (pure ())) . listening b.b_closed (const (pure ())) . listening b.b_sink keep else id
+    served $ do
         begun <- getMonotonicTime
         detachedStdin (proc b.b_qemu (map Text.unpack args)){close_fds = True} $ \cp -> withCreateProcess cp $ \_ _ _ ph -> do
             let guest =
@@ -463,7 +516,7 @@ sameTwice b = withTempDir $ \dir -> do
         d = standIn b.b_build
     createDirectoryIfMissing True (dir </> "downloads")
     ByteString.writeFile (dir </> tarball) =<< ByteString.readFile (b.b_build.build_out </> tarball)
-    built Serving again (standIn again)
+    built b{b_build = again} Serving (standIn again)
     let manifest x = readManifest (imageDir x d.decl_spec.image_name </> "manifest.json")
     one <- manifest b.b_build
     two <- manifest again
@@ -512,8 +565,9 @@ secretNowhere b g = do
     nowhere "a status" . C8.pack . show =<< g.g_statuses
     line <- job' g "/cmdline"
     assertEqual "the command line is the built one" [kernelCommandLine] (map Text.strip line)
-    nowhere "the image" =<< ByteString.readFile (imageDir b.b_build "probe" </> "image.raw")
-    nowhere "the list" =<< ByteString.readFile (imageDir b.b_build "probe" </> "manifest.json")
+    let dir = imageDirWith b.b_supervisor b.b_build "probe"
+    nowhere "the image" =<< ByteString.readFile (dir </> "image.raw")
+    nowhere "the list" =<< ByteString.readFile (dir </> "manifest.json")
 
 forgets :: Built -> Guest -> Assertion
 forgets _ g = do

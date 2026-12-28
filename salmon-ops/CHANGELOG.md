@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+* `Salmon.Builtin.Nodes.NetInterface` (new): an interface up, its IPv4 addresses, the default route and `resolv.conf`, set by asking
+  the kernel over netlink (`Salmon.Builtin.Netlink`, new) and not with `ip`. An interface, a route or a file that somebody else
+  set up is refused unless the declaration says to take it over; `down` removes only what the nodes added.
 * `RoleSupervisor`: a role supervisor's console messages are written a line at a time (`consoleByLine`), not a character at a
   time, so `salmon-init`'s own lines no longer land in the middle of them.
 * **`run up` and `run serve` write every unit file of a pass before they start a service, and reload systemd once for all of them**

@@ -77,6 +77,7 @@ entry says so, and says against what.
 | `salmon-dev-host` | the packages, capability grants and smoke root filesystem the container and VM tests need | no | Layer 0, and applied on one development machine |
 | `salmon-guest-fixtures` | the binaries the VM tests copy into guests, built in a container so that they load there | no | builds what those tests run |
 | `salmon-minimal-image` | a virtual machine's disk with a kernel, `salmon-init`, a supervisor and one stateless job, and the small disk with a machine's address and secrets | no | images built and booted in qemu, with a stand-in job (Layer 3, opt-in) |
+| `salmon-machine` | the supervisor of such a machine when salmon runs it: the network, then one program; or an interface of any Linux machine | no | booted in qemu, its network nodes also in a network namespace of a Debian (Layers 2 and 3, opt-in) |
 | `salmon-arm64-build` | a static arm64 build of one of this repository's binaries, compiled under emulation | no | two binaries built in a VM and run under emulation; no real arm64 machine |
 | `salmon-docs-sync` | rebuild, commit and push this website when its sources change | no | runs on this repository |
 
@@ -1253,6 +1254,18 @@ $t config programs --out DIR | $t run up     # only DIR/programs: a static salmo
 
 The guide is [`minimal-image.md`](minimal-image.md). Code:
 [`MinimalImage.hs`](../salmon-apps/src/MinimalImage.hs).
+
+### salmon-machine
+
+The supervisor of a small machine that salmon runs: brings an interface up and has PID 1 start one program. On another Linux
+machine its `network` sets up an interface, without `ip`:
+
+```sh
+salmon-machine config network --interface eth1 --address 10.0.0.2/24 | sudo salmon-machine run up
+```
+
+The guide is [`minimal-image.md`](minimal-image.md#a-machine-that-salmon-runs). Code:
+[`SmallMachine.hs`](../salmon-ops-recipes/src/SreBox/SmallMachine.hs).
 
 ## Repository tooling
 

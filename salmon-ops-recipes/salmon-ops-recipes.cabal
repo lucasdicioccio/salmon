@@ -73,6 +73,7 @@ library
                    , SreBox.InitSupervisorFixture
                    , SreBox.MinimalImage
                    , SreBox.RoleSupervisorFixture
+                   , SreBox.SmallMachine
                    , SreBox.SupervisionRoleFixture
                    , SreBox.SwitchRoleFixture
                    , SreBox.InterruptedUp
@@ -406,6 +407,8 @@ test-suite salmon-ops-recipes-test
                     , Test.InitReattachVmSpec
                     , Test.MinimalImageSpec
                     , Test.MinimalImageVmSpec
+                    , Test.SmallMachineSpec
+                    , Test.SmallMachineVmSpec
                     , Test.FollowSwitchSpec
                     , Test.FollowSwitchVmSpec
                     , Test.RoleSupervisorSpec
@@ -465,6 +468,7 @@ test-suite salmon-ops-recipes-test
                     , Test.AppArmorSpec
                     , Test.SysctlSpec
                     , Test.BwrapSpec
+                    , Test.NetInterfaceSpec
                     , Test.NetNamespaceSpec
                     , Test.RoutesSpec
                     , Test.NetSiteSpec

@@ -1,4 +1,9 @@
 //! The supervisor of the minimal image. See the library's documentation.
+//!
+//! With `run FILE` it is the runner of a machine whose supervisor is salmon
+//! (`SreBox.SmallMachine`): the same, for the program FILE declares, but the
+//! network is not its to set up, and it ends when the program does. Whoever
+//! started it decides whether there is another.
 
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr};
@@ -37,7 +42,14 @@ fn main() {
     let handler = on_term as extern "C" fn(libc::c_int);
     // SAFETY: the handler only stores into an atomic.
     unsafe { libc::signal(libc::SIGTERM, handler as libc::sighandler_t) };
-    match boot() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let booted = match args[..] {
+        [] => boot(spec::PATH, None),
+        ["run", path] => take_turn().and_then(|turn| boot(path, Some(turn))),
+        _ => Err("usage: salmon-minimal-supervisor [run FILE]".into()),
+    };
+    match booted {
         Ok(up) => run(up),
         Err(why) => {
             say(&format!("!!! not started: {why}"));
@@ -49,14 +61,71 @@ fn main() {
 struct Up {
     spec: Spec,
     machine: Machine,
+    turn: Option<Turn>,
+}
+
+/// The runner's place: held for as long as it lives, as there is one cgroup
+/// and one set of rules. The file remembers what the runners before it saw.
+struct Turn {
+    file: std::fs::File,
+    starts: u64,
+    last_end: Option<String>,
+}
+
+const TURN: &str = "/run/salmon-minimal-run";
+
+/// The console is where the lines go: what PID 1 gives a service is a file in
+/// `/run`, which has no room for them. Then the one place, or none.
+fn take_turn() -> Step<Turn> {
+    use std::os::fd::AsRawFd;
+    let console = std::fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/console")
+        .map_err(|e| format!("/dev/console: {e}"))?;
+    for to in [1, 2] {
+        // SAFETY: two descriptors of this process.
+        unsafe { libc::dup2(console.as_raw_fd(), to) };
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(TURN)
+        .map_err(|e| format!("{TURN}: {e}"))?;
+    // SAFETY: a descriptor of this process.
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        return Err("another program is running: this machine runs one".into());
+    }
+    let mut text = String::new();
+    file.read_to_string(&mut text)
+        .map_err(|e| format!("{TURN}: {e}"))?;
+    let (starts, last_end) = report::read_turn(&text);
+    Ok(Turn {
+        file,
+        starts,
+        last_end,
+    })
+}
+
+impl Turn {
+    fn remember(&mut self, seen: &Seen) {
+        use std::os::unix::fs::FileExt;
+        let text = report::write_turn(seen.starts, seen.last_end.as_deref());
+        let _ = self.file.set_len(0);
+        let _ = self.file.write_all_at(text.as_bytes(), 0);
+    }
 }
 
 /// Everything before the job. In an order that matters: no address before the
 /// rules, no job before either.
-fn boot() -> Step<Up> {
-    let bytes = std::fs::read(spec::PATH).map_err(|e| format!("{}: {e}", spec::PATH))?;
-    let spec = spec::parse(&bytes).map_err(|e| format!("{}: {e}", spec::PATH))?;
+fn boot(path: &str, turn: Option<Turn>) -> Step<Up> {
+    let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+    let spec = spec::parse(&bytes).map_err(|e| format!("{path}: {e}"))?;
     let machine = machine::parse(&os::machine_document()?)?;
+    if turn.is_none() && !machine.nameservers.is_empty() {
+        return Err("the machine disk: this image has no use for nameservers".into());
+    }
     if cfg!(feature = "weaken") {
         say("!!! built for tests: it can be told to leave protections out");
     }
@@ -72,13 +141,19 @@ fn boot() -> Step<Up> {
         os::load_rules(&all)?;
         say(&format!("packet rules in place: {}", all.len()));
     }
-    let (card, index) = os::card()?;
-    os::configure_card(index, &machine)?;
-    say(&format!(
-        "network up: {card} {}/{}",
-        machine.address, machine.prefix
-    ));
-    Ok(Up { spec, machine })
+    if turn.is_none() {
+        let (card, index) = os::card()?;
+        os::configure_card(index, &machine)?;
+        say(&format!(
+            "network up: {card} {}/{}",
+            machine.address, machine.prefix
+        ));
+    }
+    Ok(Up {
+        spec,
+        machine,
+        turn,
+    })
 }
 
 /// `/run` and `/dev` as PID 1 mounts them have no limit; then a look at all of
@@ -318,7 +393,11 @@ fn post(newest: &Newest, sink: &Sink) {
 // ---- the loop -------------------------------------------------------------
 
 fn run(up: Up) -> ! {
-    let Up { spec, machine } = up;
+    let Up {
+        spec,
+        machine,
+        mut turn,
+    } = up;
     let job = &spec.job;
     let weak = machine.weak;
     let console = Arc::new(Console {
@@ -346,8 +425,8 @@ fn run(up: Up) -> ! {
     });
     let mut seen = Seen {
         job: JobState::Waiting,
-        starts: 0,
-        last_end: None,
+        starts: turn.as_ref().map_or(0, |t| t.starts),
+        last_end: turn.as_ref().and_then(|t| t.last_end.clone()),
         health: if job.health.is_some() {
             HealthState::Unknown
         } else {
@@ -389,6 +468,12 @@ fn run(up: Up) -> ! {
             } else if killed_for_memory {
                 end.push_str(" (out of memory)");
             }
+            if let Some(turn) = &mut turn {
+                say(&format!("the job (pid {pid}) {end}"));
+                seen.last_end = Some(end);
+                turn.remember(&seen);
+                std::process::exit(i32::from(status != ExitStatus::Exited(0)));
+            }
             let next = slot.exited(now);
             say(&format!(
                 "{}the job (pid {pid}) {end}; again in {} ms",
@@ -409,6 +494,9 @@ fn run(up: Up) -> ! {
                     slot.started(started.pid, now);
                     seen.starts += 1;
                     seen.job = JobState::Running;
+                    if let Some(turn) = &mut turn {
+                        turn.remember(&seen);
+                    }
                     say(&format!(
                         "the job is started (pid {}, start {})",
                         started.pid, seen.starts
@@ -421,6 +509,10 @@ fn run(up: Up) -> ! {
                     }
                     let console = console.clone();
                     std::thread::spawn(move || console.follow(started.output));
+                }
+                Err(why) if turn.is_some() => {
+                    say(&format!("!!! the job could not be started: {why}"));
+                    std::process::exit(1);
                 }
                 Err(why) => {
                     let next = slot.failed_to_start(now);
