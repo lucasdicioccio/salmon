@@ -10,6 +10,7 @@ machine its address and secrets. Unprivileged: rootless podman, no sudo.
 > $t config image --out DIR | $t run up                       # the stand-in job; from the checkout, or --source DIR
 > $t config image --out DIR --declaration job.json | $t run up
 > $t config machine --disk one.img --address 10.0.2.15/24 --gateway 10.0.2.2 --secret token=./token | $t run up
+> $t config programs --out DIR | $t run up                    # only the static programs, salmon-init among them
 
 The guide is @resources\/minimal-image.md@.
 -}
@@ -39,7 +40,7 @@ import Salmon.Builtin.Nodes.Debian.Package (packagesKeptTrack)
 import Salmon.Op.Configure (Configure (..))
 import Salmon.Op.Track (Track (..))
 import Salmon.Reporter (reportPrint)
-import SreBox.MinimalImage (Build (..), Declaration, Flavour (Serving), ImageFile (..), Machine (..), decl_files, image, machineDisk, machineProblems, problems, standIn)
+import SreBox.MinimalImage (Build (..), Declaration, Flavour (Serving), ImageFile (..), Machine (..), decl_files, image, machineDisk, machineProblems, problems, programs, standIn)
 
 main :: IO ()
 main = do
@@ -56,6 +57,10 @@ data Seed
         , seedOut :: FilePath
         , seedDeclaration :: Maybe FilePath
         }
+    | SeedPrograms
+        { seedSource :: Maybe FilePath
+        , seedOut :: FilePath
+        }
     | SeedMachine
         { seedDisk :: FilePath
         , seedAddress :: Text
@@ -70,11 +75,15 @@ instance ParseRecord Seed where
             subparser $
                 command "image" (info (img <**> helper) (progDesc "the image of a job: image.raw and manifest.json under OUT/images/NAME"))
                     <> command "machine" (info (machine <**> helper) (progDesc "the disk that gives one machine its address and its secrets"))
+                    <> command "programs" (info (progs <**> helper) (progDesc "only the static programs of an image: OUT/programs/salmon-init and the others"))
         img =
             SeedImage
-                <$> optional (strOption (long "source" <> metavar "DIR" <> Opt.help "the repository checkout (default: the current directory)"))
-                <*> strOption (long "out" <> metavar "DIR" <> Opt.help "where everything is built")
+                <$> source
+                <*> out
                 <*> optional (strOption (long "declaration" <> metavar "FILE" <> Opt.help "the image's declaration, as JSON (default: the stand-in job)"))
+        progs = SeedPrograms <$> source <*> out
+        source = optional (strOption (long "source" <> metavar "DIR" <> Opt.help "the repository checkout (default: the current directory)"))
+        out = strOption (long "out" <> metavar "DIR" <> Opt.help "where everything is built")
         machine =
             SeedMachine
                 <$> strOption (long "disk" <> metavar "FILE" <> Opt.help "the disk to write; it holds the secrets")
@@ -85,6 +94,7 @@ instance ParseRecord Seed where
 data Spec
     = Image Build Declaration
     | MachineDisk FilePath Machine
+    | Programs Build
     deriving (Eq, Show, Generic)
 
 instance FromJSON Spec
@@ -93,15 +103,13 @@ instance ToJSON Spec
 configure :: Configure IO Seed Spec
 configure = Configure $ \seed -> case seed of
     SeedImage source out declaration -> do
-        src <- makeAbsolute (maybe "." id source)
-        isCheckout <- doesFileExist (src </> "rs" </> "salmon-minimal" </> "Cargo.toml")
-        unless isCheckout $ fail (src <> " has no rs/salmon-minimal: pass --source, the repository checkout")
-        b <- Build src <$> makeAbsolute out
+        b <- checkout source out
         d <- maybe (pure (standIn b)) (\f -> either (fail . ((f <> ": ") <>)) pure =<< eitherDecodeFileStrict f) declaration
         files <- mapM (\f -> (\p -> f{file_from = p}) <$> makeAbsolute (file_from f)) (decl_files d)
         let d' = d{decl_files = files}
         refuse (problems d')
         pure (Image b d')
+    SeedPrograms source out -> Programs <$> checkout source out
     SeedMachine disk address gateway secrets -> do
         named <- mapM secret secrets
         let m = Machine address gateway named
@@ -109,6 +117,11 @@ configure = Configure $ \seed -> case seed of
         path <- makeAbsolute disk
         pure (MachineDisk path m)
   where
+    checkout source out = do
+        src <- makeAbsolute (maybe "." id source)
+        isCheckout <- doesFileExist (src </> "rs" </> "salmon-minimal" </> "Cargo.toml")
+        unless isCheckout $ fail (src <> " has no rs/salmon-minimal: pass --source, the repository checkout")
+        Build src <$> makeAbsolute out
     refuse ps = unless (null ps) $ fail (Text.unpack (Text.intercalate "; " ps))
     secret t = case Text.breakOn "=" t of
         (n, p) | Text.length p > 1 -> (,) n <$> makeAbsolute (Text.unpack (Text.drop 1 p))
@@ -118,3 +131,4 @@ program :: Track' Spec
 program = packagesKeptTrack $ Track $ \spec -> case spec of
     Image b d -> image reportPrint Debian.podman Serving b d
     MachineDisk path m -> machineDisk path m
+    Programs b -> programs reportPrint Debian.podman b

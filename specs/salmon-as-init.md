@@ -1,8 +1,8 @@
 # Salmon as PID 1: an init system whose unit graph is a real DAG
 
 Status: milestones 1 to 6 are implemented, and `rs/salmon-init` has run as PID 1
-in qemu guests (`Test.InitReattachVmSpec`, `Test.FollowSwitchVmSpec`). Never run:
-`Test.InitBootVmSpec`, the boot of a full Debian tree to an agetty login. The
+in qemu guests (`Test.InitReattachVmSpec`, `Test.FollowSwitchVmSpec`), and has booted a full
+Debian tree to an agetty login there (`Test.InitBootVmSpec`). The
 pieces are the Rust PID 1, the spawn protocol and the node over it
 (`Nodes/SalmonInit.hs`), the role supervisor (`Salmon.Builtin.RoleSupervisor`),
 `--follow-switch` under PID 1, and ordered shutdown; see "`rs/salmon-init`" and the
@@ -746,7 +746,7 @@ for something whose failure mode is "the VM does not boot".
    + `reboot`/`poweroff`, no convergence at all, boots to a shell in a qemu VM.
    Proves the PID-1 mechanics and the test harness end to end, and establishes
    the Rust build/packaging path into the `Debootstrap` image.
-   *Partly done:* the crate is `rs/salmon-init` (static musl, libc only,
+   *Done:* the crate is `rs/salmon-init` (static musl, libc only,
    outside every cabal build). Signal conventions are busybox's: `SIGTERM`
    and `SIGINT` (ctrl-alt-del) reboot, `SIGUSR1` halts, `SIGUSR2` powers off;
    `SIGHUP` re-reads `/etc/salmon-init.conf` (since milestone 2). The getty
@@ -754,9 +754,10 @@ for something whose failure mode is "the VM does not boot".
    `Salmon.Builtin.Nodes.InitImage.assemble` places the built binary at
    `/sbin/salmon-init` in a `RootTree` (an `Op`, Layer 0/1 tested),
    `salmon-qemu-init-rootfs-fixture` builds the test tree, and
-   `Test.InitBootVmSpec` boots it to a shell over serial and powers it off.
-   *Not done:* that boot test has **never run** (written without qemu); PID 1
-   itself has, in milestone 2's test.
+   `Test.InitBootVmSpec` boots it to a login over serial, logs in, out and in
+   again, and powers it off, twice on the same tree. First run on 2026-12-28;
+   how to repeat it is in `resources/remote-build.md` ("What boots
+   salmon-init").
 2. **The spawn protocol, `/etc/salmon-init.conf`, and PID-1 backoff**, with a
    hardcoded service list and the supervisor slot. Proves the process topology
    — "kill the supervisor, services survive, supervisor comes back and
@@ -795,7 +796,7 @@ for something whose failure mode is "the VM does not boot".
    does not, a `busybox false` gives up after 3. *Found:* a serve command
    (even `status`) lets go of non-holding machines, and the next tending
    starts the `Never` node again and gives the crasher a fresh tally (see
-   `resources/module-notes.md`); not asserted, an owner decision.
+   `resources/module-notes.md`); fixed since, and asserted.
    `SalmonInit.service` takes an optional shorthand (`service_shorthand`)
    so that `run tree` tells several services apart; `Up` does not wait for
    PID 1's `Spawned`/`Started` (owner: ordering in practice is enough).

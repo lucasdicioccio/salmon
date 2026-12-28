@@ -15,7 +15,7 @@ import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
 
 import MinimalImage
 import Salmon.Op.Configure (Configure (..))
-import SreBox.MinimalImage (Machine (..), decl_files, file_from, problems)
+import SreBox.MinimalImage (Build (..), Machine (..), decl_files, file_from, problems, programsDir)
 
 tests :: TestTree
 tests =
@@ -23,6 +23,7 @@ tests =
         "salmon-minimal-image"
         [ testCase "the stand-in's directive survives JSON, with absolute paths" standInDirective
         , testCase "a machine's directive names the secret's file and has no byte of it" machineDirective
+        , testCase "the programs' directive survives JSON, with absolute paths" programsDirective
         , testCase "a wrong declaration, address or checkout is refused before there is a directive" refused
         ]
 
@@ -34,7 +35,18 @@ standInDirective = do
         Image _ d -> do
             assertEqual "no problem" [] (problems d)
             assertBool "absolute" (all ((== "/") . take 1 . file_from) (decl_files d))
-        MachineDisk _ _ -> assertFailure "not an image"
+        _ -> assertFailure "not an image"
+
+-- | Names one node, the programs' build: no kernel, no disk.
+programsDirective :: IO ()
+programsDirective = do
+    spec <- gen configure (SeedPrograms (Just "..") "out")
+    assertEqual "JSON" (Just spec) (Aeson.decode (Aeson.encode spec))
+    case spec of
+        Programs b -> do
+            assertBool "absolute" (all ((== "/") . take 1) [b.build_source, b.build_out])
+            assertEqual "where salmon-init will be" (b.build_out </> "programs") (programsDir b)
+        _ -> assertFailure "not the programs"
 
 machineDirective :: IO ()
 machineDirective = withSystemTempDirectory "minimal" $ \dir -> do
@@ -51,6 +63,7 @@ refused = withSystemTempDirectory "minimal" $ \dir -> do
         fails
         [ SeedImage (Just dir) "out" Nothing
         , SeedImage (Just "..") "out" (Just (dir </> "d.json"))
+        , SeedPrograms (Just dir) "out"
         , SeedMachine "one.img" "10.0.2.15" Nothing []
         , SeedMachine "one.img" "10.0.2.15/24" Nothing ["token"]
         ]

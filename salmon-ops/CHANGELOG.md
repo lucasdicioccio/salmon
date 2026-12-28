@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+* `RoleSupervisor`: a role supervisor's console messages are written a line at a time (`consoleByLine`), not a character at a
+  time, so `salmon-init`'s own lines no longer land in the middle of them.
 * **`run up` and `run serve` write every unit file of a pass before they start a service, and reload systemd once for all of them**
   (`Salmon.Op.Gather`), not once or twice a service; not at all when systemd holds the unit as written. Nothing renders
   differently and no running service is restarted by the upgrade. What to expect: nothing starts until every quadlet's image

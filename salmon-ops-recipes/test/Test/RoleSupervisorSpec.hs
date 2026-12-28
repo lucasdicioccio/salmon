@@ -22,6 +22,7 @@ module Test.RoleSupervisorSpec (tests) where
 
 import Control.Concurrent (forkIO, killThread, threadDelay)
 import Control.Exception (bracket)
+import Control.Monad (when)
 import Data.Aeson (Value (..), encode, object, (.=))
 import qualified Data.ByteString.Char8 as C8
 import qualified Data.ByteString.Lazy as LByteString
@@ -29,12 +30,16 @@ import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.List (isInfixOf)
 import Data.Text (Text)
 import qualified Data.Text as Text
+import qualified Data.Text.Encoding as Text
 import GHC.Generics (Generic)
+import qualified Network.Socket as Socket
+import qualified Network.Socket.ByteString as Socket
 import qualified Options.Applicative as Options
 import Options.Generic (ParseRecord)
 import System.Directory (doesFileExist)
 import System.FilePath ((</>))
-import Test.QuickCheck (Gen, Property, arbitrary, counterexample, elements, forAll, listOf, listOf1, oneof, (===))
+import System.IO (BufferMode (..), IOMode (WriteMode), hClose, hGetBuffering, hPutStrLn, hSetBuffering, hSetEncoding, stderr, stdout, utf8)
+import Test.QuickCheck (Gen, Property, arbitrary, counterexample, elements, forAll, ioProperty, listOf, listOf1, oneof, (===))
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (Assertion, assertBool, assertEqual, assertFailure, testCase)
 import Test.Tasty.QuickCheck (testProperty)
@@ -69,6 +74,8 @@ tests =
             , testCase "reading the boot document: missing, broken, good" readingBoot
             , testCase "the boot console line: a broken document names the fallback, never its content" bootMessages
             , testCase "failure lines: refused commands and a failed pass" failureLines
+            , testProperty "a console line is one write, whatever its length" propConsoleLine
+            , testCase "on an unbuffered handle, as stderr is by default, it is not" unbufferedLine
             , testProperty "no report off the serve stream is a failure" propNotServeNeverFails
             ]
         , testGroup
@@ -119,6 +126,26 @@ targets = do
     assertEqual "reboot with an argument is not PID 1's" (ToServe "'reboot' 'now'") (ctlTarget ["reboot", "now"])
     assertEqual "quit goes to the loop, which refuses it" (ToServe "'quit'") (ctlTarget ["quit"])
     assertEqual "status" (ToServe "'status' '--select' 'a b'") (ctlTarget ["status", "--select", "a b"])
+
+-- | What each @write@ to a handle was: a record of a packet socket.
+writesOf :: BufferMode -> String -> IO [Text]
+writesOf mode line = bracket (Socket.socketPair Socket.AF_UNIX Socket.SeqPacket Socket.defaultProtocol) (Socket.close . snd) $ \(a, b) -> do
+    mapM_ (`Socket.withFdSocket` Socket.setCloseOnExecIfNeeded) [a, b]
+    h <- Socket.socketToHandle a WriteMode
+    hSetEncoding h utf8
+    hSetBuffering h mode
+    when (mode /= NoBuffering) (consoleByLine h)
+    hPutStrLn h line
+    hClose h
+    let go = Socket.recv b 65536 >>= \r -> if C8.null r then pure [] else (Text.decodeUtf8 r :) <$> go
+    go
+
+propConsoleLine :: Property
+propConsoleLine = forAll (listOf (elements "salmon é☃ :()\"") >>= \l -> elements [l, take 2000 (cycle ('x' : l))]) $ \line ->
+    ioProperty $ (=== [Text.pack line <> "\n"]) <$> writesOf (BlockBuffering Nothing) line
+
+unbufferedLine :: Assertion
+unbufferedLine = writesOf NoBuffering "salmon" >>= assertEqual "a write for each character" (map Text.singleton "salmon\n")
 
 propCtlLine :: Property
 propCtlLine = forAll (listOf1 genWord) $ \ws ->
@@ -297,6 +324,7 @@ supervises = withSocketDir $ \tmp -> do
     LByteString.writeFile r.roleBootDocument (encode (Follow.Document "boot-1" [Follow.SeedWords ["--path", out1]] Nothing))
     withSupervisor r $ do
         waitFor "the boot seed's file" (doesFileExist out1)
+        mapM hGetBuffering [stdout, stderr] >>= assertEqual "the console is written by the line" [LineBuffering, LineBuffering]
         readFile out1 >>= assertEqual "the node's content" "written by the role"
         (ok, ls) <- ask r ["status"]
         assertBool ("status went through: " <> show ls) ok

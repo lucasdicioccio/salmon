@@ -606,7 +606,7 @@ of the first four, a race with the start of the service, since fixed). Ends, eac
 qemu, and a caller frozen without a word (113 s). A fifth machine refused; a guest out of memory; a full disk. From inside a guest, 41 ways to the
 host, private ranges and other ports refused, while https and DNS worked; on the host, `passt` held only connected sockets.
 
-**The qemu tests in a machine** (nested KVM works): of 41, 33 ran and 30 passed; the other 8 need a static `salmon-init` or an arm64 tree the image does not
+**The qemu tests in a machine** (nested KVM works): of 41, 33 ran and 30 passed; the other 8 need a static `salmon-init` (since: `--init-tests` makes it) or an arm64 tree the image does not
 have. Three failed, causes not looked for further: `Patroni T2/T6` on three guests, twice (n1, cut off while ahead, does not rejoin; its log lacks a
 `pg_hba` line for the replication connection from 127.0.0.1); `salmon-pgpair`, "a client writing through pgbouncer" (the client in the bouncer's guest never got an
 answer); `Patroni control plane end to end`, step (c): the second `run up` wrote `haproxy.service` again and restarted HAProxy on two members.
@@ -1032,7 +1032,8 @@ gives a `static-pie` ELF of about 600 KB. `Nodes/InitImage.hs` (its own section 
   written on), not in an unprivileged PID namespace (refused there: `unshare --user` is blocked by
   AppArmor's `apparmor_restrict_unprivileged_userns`). So the real mounts, `RB_DISABLE_CAD`,
   `/dev/console`, `lo` up, `kill(-1)`, `reboot(2)` and agetty on `ttyS0` are untested; the tests
-  exercise the decisions and the pretend stand-ins only. The qemu boot and the image packaging are
+  exercise the decisions and the pretend stand-ins only (since: `Test.InitBootVmSpec` ran all of these but the mounts, which
+  the initrd had made). The qemu boot and the image packaging are
   the features after this one.
 
 ### `rs/salmon-init`, milestone 2's config and backoff (feature `5db85b5d`)
@@ -1401,6 +1402,11 @@ from argv alone (`personality`, pure). `roleMain role reporter configure (\clien
 - **With `--follow` in `roleServeArgs`** (feature `7692d923`): `SIGHUP` is a `fetch` (it ended the supervisor), and with
   `--follow-switch` the chosen binary is executed *before* the fd-3 channel is taken (`launchChosen`), since PID 1 has one
   channel to hand and the descriptor goes through the exec. `serve-check NONCE` as argv is a fourth personality.
+- **Console lines are one `write` each** (`consoleByLine`, on stdout and stderr; feature `58aab0cd`). A Haskell `stderr` is
+  unbuffered and writes a character at a time, and the console is PID 1's as well: at a power-off its line landed in the supervisor's
+  (`salsalmon-init: SIGUSR2: ...` / `mon-supervision-role-fixture: asked to stand down`), which made `PolicyBoot`'s `standDownOrder` fail
+  and an operator's console hard to read. A property counts the `write`s, over a packet socket. A line of more than the
+  handle's buffer (8 KB) is still several.
 - **What was not run**: (`--follow` in a guest and a supervisor restarted by PID 1 have been run since, by
   `Test.FollowSwitchVmSpec`), `--http` in the guest, `reboot`/`halt` (only `poweroff`), a build with `salmon-ops -http-server`, and any real role (the
   only role is the fixture). Note under salmon-init the loop's own text reports (`serve: ...`, including what a ctl
@@ -1487,9 +1493,11 @@ mode `0755`; `imageExtras` takes anything else (a supervisor, a `Literal` `/etc/
   getty leads to a shell. The guest has no network device at all.
 - **`Test.InitBootVmSpec`** (Layer 3, outside the `heavy` group: no bridge, no fixed address, so a
   `-p` on it pulls in nothing): boots that tree with `consoleBootArgs`, expects salmon-init's
-  `console: started /sbin/agetty` line and `login: `, logs in as root, checks
-  `pid1=$(cat /proc/1/comm)` is `salmon-init`, sends `kill -USR2 1`, and waits for `poweredOff` on
-  the monitor, then `sync, then` on the console. Skipped loudly without qemu, without root or
+  `console: started /sbin/agetty` line and `login: `, logs in as root, checks that
+  `pid1=$(cat /proc/1/comm)` is `salmon-init` and that this is Debian, on `/dev/ttyS0`, with a 9p root (from the mount
+  table: `stat -f` tells the host's file system), leaves the shell and logs in to the getty PID 1 starts next, sends
+  `kill -USR2 1`, and waits for `poweredOff` on the monitor, then `sync, then` on the console. Then all of it again, on the
+  tree the first boot wrote to. `SALMON_INIT_VM_TRANSCRIPT=1` prints the console. Skipped loudly without qemu, without root or
   `cap_dac_override` on qemu (the 9p export is `passthrough` of a root-owned tree), or without the
   tree. KVM when `/dev/kvm` opens, TCG otherwise.
 - **What was run** (unprivileged, no qemu): `Test.InitImageSpec`, Layer 0 (guest paths, refs,
@@ -1500,11 +1508,13 @@ mode `0755`; `imageExtras` takes anything else (a supervisor, a `Literal` `/etc/
   mode repair, literal conf, symlink escape refused, missing parent refused, `down` only what it
   placed, a property over random bytes and modes), and the real static musl `salmon-init` placed
   into a temp tree and executed from there (it refuses: not PID 1, exit 2).
-- **What was not run**: the fixture (needs root: not built here), and **the boot test, never**:
-  qemu is not installed on the machine this was written on. So agetty-on-`ttyS0` login, the empty
-  password reaching a shell under Debian's PAM, `-no-shutdown` reporting `paused (shutdown)`
-  after salmon-init's `reboot(RB_POWER_OFF)`, and the 9p boot of this tree are all unverified.
-  salmon-init had still never run as PID 1 (since: `Test.InitReattachVmSpec`, below, booted it without root).
+- **The boot test, first run 2026-12-28** (feature `58aab0cd`), in throwaway machines (qemu 10.0, nested KVM, Debian 13 with
+  its 6.12 kernel): `scripts/remote-build.sh --vm --qemu-tests --init-tests boot`, which makes the static `salmon-init`
+  (`salmon-minimal-image config programs`) and the tree there (`scripts/throwaway-vm/init-tests.sh`). The first run passed as the
+  test had been written: agetty's login on `ttyS0`, the empty password under Debian's PAM, the fixture, the 9p boot, and `paused (shutdown)`
+  after `reboot(RB_POWER_OFF)` needed no change. A boot takes about 10 s. The host's name is `(none)`: PID 1 sets none.
+- **What was not run**: this test without KVM (TCG); the fixture over a tree that is there already; a wrong password or a user
+  who is not root at that login; a tree of another Debian release.
 
 ### `Test.InitReattachVmSpec`: kill the supervisor, services survive (feature `4b853800`, milestone 2's VM tests)
 
@@ -1516,7 +1526,7 @@ kernel cmdline, so the guest cannot write into the tree (qemu here has `cap_chow
 be root's). The kernel and its 9p-capable initrd are read **by path** from an existing Debian tree
 (`$SALMON_INIT_VM_KERNEL_ROOT`, default the smoke rootfs `/var/lib/salmon-test-vms/smoke/root`), not copied. This is
 not card `3cd0511d` (building the debootstrapped rootfses rootless): it needs no Debian userland at all, and
-`Test.InitBootVmSpec`'s root-built `init` tree (agetty, PAM login) is still unbuilt here.
+`Test.InitBootVmSpec`'s `init` tree has them (agetty, PAM login) and only root builds it.
 
 - **`SreBox.InitSupervisorFixture`** + executable `salmon-init-supervisor-fixture` (salmon-ops-recipes `fixtures/`):
   the hardcoded service list, one `SalmonInit.service` node on slot `sleeper` (`/bin/busybox sleep 86400`), kept by
@@ -1564,6 +1574,11 @@ not card `3cd0511d` (building the debootstrapped rootfses rootless): it needs no
   (`status` from a new supervisor has been, since: `Test.FollowSwitchVmSpec`); a user switch; agetty/PAM login (the stand-in shell replaces
   them); a missing conf (the Rust tests cover it); salmon-init's own `/run` and `/dev` mounts (the initrd made them);
   TCG (only KVM was used).
+
+- **Run (2026-12-28, feature `58aab0cd`, in throwaway machines, qemu 10.0 with nested KVM, Debian's static busybox)**: this
+  spec with all five boots and `Test.FollowSwitchVmSpec` pass, about 70 s each (the first run failed on the broken console line, see "`Builtin/RoleSupervisor.hs`"). The role
+  fixtures were linked statically against glibc (`--enable-executable-static`, `scripts/throwaway-vm/init-tests.sh`): the musl builder's GHC
+  does not fit in such a machine's disk. The guest has no libc for glibc's name lookups to load; none of these programs needs one.
 
 ### `Actions/Follow/Switch.hs`: a document names the binary that applies it (feature `7692d923`, milestone 5 of `specs/salmon-as-init.md`)
 
@@ -1650,12 +1665,12 @@ rootless guest, `PolicyBoot`.
   one `ctl status`, `top` (Never) was spawned again and the crasher looped and gave up a second time (three more
   starts, PID 1 now deferring them on its own backoff). So under a role supervisor a `Never` or a give-up held only
   until somebody typed anything. The case printed a `NOTE (not asserted, ...)` line; since the fix it **asserts**
-  that neither `top` nor the crasher starts again after the `ctl status`. That assertion has **not run in a VM**.
+  that neither `top` nor the crasher starts again after the `ctl status`. Seen to hold in a VM on 2026-12-28.
 - **Order caveat**: Upkeep marks a managed node `Up` as soon as its action's thread starts, before PID 1 has
   answered the spawn; a dependant's own spawn goes after its check (a `query` round trip on the same connection),
   so in practice the dependency's request is first, but nothing orders the two requests. Four runs agreed. Owner's
   answer (PR #424): `Up` does **not** wait for `Spawned`/`Started`; ordering in practice is enough. No code change.
-- The `stopTending` finding above is an assertion since feature `10b75fd6` (not yet run in a VM).
+- The `stopTending` finding above is an assertion since feature `10b75fd6`.
 - **Layer 0** (in the same group): the fixture's dag (refs `salmon-init:SLOT`, shorthands, `Reattach`, `managed`,
   each policy as declared, the chain's dependencies); `Help.dagLines` of it parsed; `configure` refusing a zero or
   negative limit or duration; the boot document and placements; QuickCheck: node lines (`Spawned`/`Started`/
