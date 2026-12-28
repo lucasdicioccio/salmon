@@ -13,6 +13,7 @@ RUN=$1 BYTES=$2 IDLE=$3 INDEX=$4 JOBS=$5 KEEP_TREE=$6 PATTERN=$7
 shift 7
 STORE=${SALMON_REMOTE_BUILD_STORE_DIR:-/store}
 WORK=${SALMON_REMOTE_BUILD_WORK_DIR:-/tmp/salmon}
+HOME_DIR=${SALMON_REMOTE_BUILD_HOME_DIR:-$WORK/home}
 
 exec 3<&0 </dev/null 2>&1
 trap 'exit 143' TERM INT
@@ -29,7 +30,7 @@ stage() {
 }
 
 unpack() {
-  mkdir -p "$WORK/src" "$WORK/home" &&
+  mkdir -p "$WORK/src" "$HOME_DIR" &&
     timeout 900 head -c "$BYTES" <&3 | tar xz --no-same-owner -C "$WORK/src"
 }
 
@@ -59,6 +60,9 @@ run_tests() {
 work() {
   local cabal=(-j"$JOBS" "--index-state=$INDEX") build="$STORE/build" suite code=0
   if [ "$KEEP_TREE" = 0 ]; then rm -rf "$build"; fi
+  # where the tests ask `cabal list-bin` for the programs they start
+  mkdir -p "$build"
+  ln -s "$build" dist-newstyle
   cabal+=("--builddir=$build")
   stage index update_index || return
   stage downloads download "${cabal[@]}" all "${@/%/:tests}" || return
@@ -67,6 +71,14 @@ work() {
   for suite; do
     stage "build-tests:$suite" cabal build "${cabal[@]}" "$suite:tests" || return
   done
+  # Tests that start virtual machines send them programs. Those run the Debian release a throwaway
+  # machine runs, so there the programs just built are the ones to send.
+  if [ -n "${SALMON_REMOTE_BUILD_GUEST_PROGRAMS:-}" ]; then
+    mkdir -p "$SALMON_REMOTE_BUILD_GUEST_PROGRAMS" \
+      && find "$build" -type f -path '*/x/*/build/*' -perm -u+x -exec ln -f -t "$SALMON_REMOTE_BUILD_GUEST_PROGRAMS" {} +
+  fi
+  # an image of the throwaway machines wants the suites built, not run
+  if [ -n "${SALMON_REMOTE_BUILD_ONLY:-}" ]; then return 0; fi
   # One test at a time, each naming itself: that is how a skipped test is told from its neighbours.
   export SALMON_TEST_NAMED_RUNS=1 TASTY_NUM_THREADS=1
   local options=()
@@ -83,7 +95,7 @@ caller_gone() {
 }
 
 stage source unpack || exit
-export HOME="$WORK/home" CABAL_DIR="$STORE/cabal"
+export HOME="$HOME_DIR" CABAL_DIR="$STORE/cabal"
 # The image's PATH starts in /root, closed to this user: a missing tool would then be "permission
 # denied" rather than "not found", and the tests that ask would fail and not skip.
 PATH=$(printf %s "$PATH" | tr : '\n' | grep -v '^/root' | paste -sd:)
@@ -94,5 +106,6 @@ caller_gone &
 wait -n -p first
 code=$?
 [ "$first" = "$worker" ] || exit 74
-say "exit $code"
+# in a virtual machine this is not the end of the run: what runs the machine says that
+say "${SALMON_REMOTE_BUILD_LAST_WORD:-exit} $code"
 exit "$code"

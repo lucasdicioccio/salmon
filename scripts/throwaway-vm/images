@@ -1,0 +1,13 @@
+docker.io/library/debian:trixie
+docker.io/library/alpine:3
+docker.io/library/alpine:3.20
+docker.io/library/ubuntu:24.04
+docker.io/library/nginx:alpine
+docker.io/library/nginx:1.27
+docker.io/library/nginx:1.29
+docker.io/library/postgres:16-alpine
+docker.io/library/postgres:17-alpine
+docker.io/clickhouse/clickhouse-server:25.8
+docker.io/clickhouse/clickhouse-keeper:25.8
+quay.io/oauth2-proxy/oauth2-proxy:v7.15.0
+ghcr.io/openbao/openbao:2.7.4

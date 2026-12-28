@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Self-test of scripts/remote-build.sh, without the other machine and without building anything:
-# stand-in ssh, podman and cabal on PATH. Takes under a minute. Prints one line per check;
+# stand-in ssh, podman, cabal and qemu on PATH. Takes under a minute. Prints one line per check;
 # exits 1 if any failed.
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -199,6 +199,99 @@ mkdir -p "$T/store"; touch "$STATE/hang"
 out=$(cat "$T/out"); holds "silence is said" caller-gone
 inside <"$T/src.tgz" >"$T/out"; expect "end of file" 74 $?
 rm "$STATE/hang"
+
+echo "# a virtual machine: the caller, and what runs one, with stand-ins for the guest"
+# nc: what systemd does with a connection to the socket, and with what is left when it ends
+cat >"$T/bin/nc" <<'S'
+#!/usr/bin/env bash
+export VM_SLOTS=2 VM_IMAGE_SLOTS=2 VM_CPUS=1 VM_MEMORY_MB=1 VM_UNIT_MB=${UNIT_MB:-1} VM_IMAGE_UNIT_MB=1 VM_RESERVE_MB=1 VM_IDLE=${IDLE_S:-20} \
+  VM_RESOLVERS="192.0.2.1 192.0.2.2" VM_IMAGES=$STATE/images VM_AGENT=/dev/null RUNTIME_DIRECTORY=$STATE/slots VM_WORK
+VM_WORK=$(mktemp -d "$STATE/vm.XXXX"); export VM_NET=$VM_WORK/n
+mode=run; case "$*" in *image*) mode=image ;; esac
+exec 5<&0; setsid -w bash "$RUNNER" $mode <&5 &
+pid=$!; echo $pid >"$STATE/vmpid"; wait $pid
+kill -9 "-$pid" 2>/dev/null; rm -rf "$VM_WORK"
+S
+cat >"$T/bin/passt" <<'S'
+#!/usr/bin/env bash
+echo "passt $*" >"$STATE/passt"
+exec python3 -c 'import socket, sys, time; s = socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); time.sleep(60)' "${@: -1}"
+S
+cat >"$T/bin/qemu-img" <<'S'
+#!/usr/bin/env bash
+echo "qemu-img $*" >>"$STATE/qemu-img"
+if [ "$1" = convert ]; then echo saved >"${@: -1}"; fi
+S
+# the guest: its agent, with the entry of the request replaced by $STATE/entry
+cat >"$T/bin/qemu-system-x86_64" <<'S'
+#!/usr/bin/env bash
+echo "qemu $*" >"$STATE/qemu"
+result=$(sed 's/.*id=result,path=\([^ ]*\) .*/\1/' <<<"$*")
+[ ! -e "$STATE/noboot" ] || { echo "kernel panic" >"$(dirname "$result")/console"; exit 0; }
+[ ! -e "$STATE/slowboot" ] || sleep 20
+echo ready >>"$result"
+IFS= read -r bytes; rm -rf "$STATE/got"; mkdir "$STATE/got"; head -c "$bytes" | tar x -C "$STATE/got"
+cd "$STATE/got" && bash "$STATE/entry"; echo "exit $?" >>"$result"
+S
+chmod +x "$T"/bin/*
+export RUNNER=$HERE/throwaway-vm/run-machine.sh
+mkdir -p "$STATE/images" "$STATE/slots"
+cat >"$STATE/entry" <<'S'
+mapfile -d '' args <args
+echo "@@remote-build ${args[0]} stage test:s"
+printf '@@err @@test begin s.a\n@@err @@test end ok s.a\nAll 1 tests passed (0.10s)\n'
+echo "@@remote-build ${args[0]} done test:s 0 1"
+echo "suites: ${args[*]:7}; pattern: ${args[6]}"
+tar xzOf source.tar.gz file
+exit "$(cat "$STATE/code")"
+S
+nothing_left() { [ -z "$(ls -d "$STATE"/vm.* 2>/dev/null)" ]; }
+echo 0 >"$STATE/code"
+call --vm; expect "no image yet" 69 $code; holds "says to make one" "vm-image"
+echo x >"$STATE/images/main-old.qcow2"; ln -s main-old.qcow2 "$STATE/images/current"
+call --vm -v -p "it's a"; expect "a passing run" 0 $code
+holds "which image it came from" "image main-old"; holds "the source arrived" "source"
+holds "the arguments arrive whole" "suites: salmon-ops-recipes; pattern: it's a"
+holds "the same summary" "s: 1 passed, 0 failed, 0 LEFT OUT, of 1 tests"; holds "the time to a ready guest" "machine  "
+nothing_left; expect "nothing left there" 0 $?
+out=$(cat "$STATE/passt"); holds "no port of the host leads to the guest" "-t none -u none"; holds "nor the guest to the host" "--no-map-gw"
+out=$(cat "$STATE/qemu"); lacks "no host file but the disk" virtfs; lacks "no port forwarded" hostfwd
+echo 3 >"$STATE/code"; call --vm; expect "the exit code comes back" 3 $code; echo 0 >"$STATE/code"
+call --qemu-tests; expect "--qemu-tests without --vm" 64 $code
+call --vm; expect "the qemu tests are not asked for" "" "$(cat "$STATE/got/vars")"
+call --vm --qemu-tests; expect "and then said to the suite" SALMON_TEST_VMS=1 "$(cat "$STATE/got/vars")"
+call --vm --cpus 2; expect "its size is not the caller's" 64 $code
+(exec 8>"$STATE/slots/slot-1" 9>"$STATE/slots/slot-2"; flock 8; flock 9; call --vm 8>&- 9>&-; expect "every slot taken" 75 $code; holds "is said" "all 2 machines are in use"; exit $failures); failures=$?
+(exec 8>"$STATE/slots/slot-1"; flock 8; call --vm 8>&-; expect "the second slot is taken when the first is" 0 $code; exit $failures); failures=$?
+UNIT_MB=99999999 call --vm; expect "machines that do not fit the host" 70 $code
+touch "$STATE/noboot"; call --vm; expect "a guest that does not start" 70 $code; holds "its console is shown" "kernel panic"; rm "$STATE/noboot"
+ask() { out=$(printf "$1" | "$T/bin/nc" 2>&1); }
+ask 'hello\n'; holds "another protocol" "refused 64"
+ask 'salmon-vm 1 ../x 10\n'; holds "a run's name that is not one" "refused 64 not a run's name"
+ask 'salmon-vm 1 r 10x\n'; holds "a size that is not one" "refused 64 not a size"
+ask 'salmon-vm 1 r 10\nabc'; holds "a request cut short" caller-gone
+echo 'echo begun >"$STATE/hanging"; sleep 20' >"$STATE/entry"
+gone_soon() { for _ in $(seq 50); do ! nothing_left || return 0; sleep 0.1; done; return 1; }
+start_vm() { rm -f "$STATE/hanging"; (cd "$T/repo" && exec "$SCRIPT" --vm >"$T/out" 2>&1) & pid=$!; }
+start_vm; hanging; kill -TERM $pid; wait $pid; expect "interrupted" 130 $?
+gone_soon; expect "interrupted: nothing left there" 0 $?
+start_vm; hanging; kill -9 "-$(cat "$STATE/vmpid")"; wait $pid; expect "the machine killed there" 74 $?
+touch "$STATE/slowboot"; start_vm; sleep 1.5; kill -TERM $pid; wait $pid; gone_soon; expect "interrupted while it starts: nothing left there" 0 $?; rm "$STATE/slowboot"
+IDLE_S=1; export IDLE_S; out=$({ printf 'salmon-vm 1 r 10240\n'; tar c -C "$T/repo" file; sleep 5; } | "$T/bin/nc" 2>&1); holds "a silent caller" caller-gone; unset IDLE_S
+
+echo "# making an image"
+call vm-image HEAD; expect "only of master" 64 $code
+git -C "$T/repo" update-ref refs/remotes/origin/master HEAD
+call vm-image -p x; expect "vm-image tests nothing" 64 $code
+sum=$(grep -o 'BASE_SHA512=.*' "$HERE/throwaway-vm/pins.sh" | cut -d= -f2)
+echo x >"$STATE/images/base-${sum:0:32}.qcow2"; echo x >"$STATE/images/base-older.qcow2"; echo x >"$STATE/images/main-older.qcow2"
+echo 'ls' >"$STATE/entry"
+call vm-image -v; expect "vm-image" 0 $code; holds "its pins are sent" pins.sh; holds "and what tells the guest to shut down properly" keep
+[ "$(cat "$STATE/images/$(readlink "$STATE/images/current")")" = saved ]; expect "the new image is the current one" 0 $?
+expect "the one before is kept, older ones are not" "2 main-old.qcow2" "$(ls "$STATE/images" | grep -c '^main-') $(cd "$STATE/images" && ls main-old*)"
+[ ! -e "$STATE/images/base-older.qcow2" ]; expect "an older system image is not kept" 0 $?
+echo 'exit 1' >"$STATE/entry"; before=$(readlink "$STATE/images/current")
+call vm-image; expect "an image whose build fails" 1 $code; expect "is not saved" "$before" "$(readlink "$STATE/images/current")"
 
 cmp -s "$HERE/../salmon-ops-recipes/test/Test/NamedRuns.hs" "$HERE/../salmon-apps/test/Test/NamedRuns.hs"
 expect "both suites hold the same Test.NamedRuns" 0 $?

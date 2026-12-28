@@ -1,9 +1,10 @@
 # Developing on a rented server: remote builds, or a machine per take
 
-Status: **a study with a recommendation; a smaller first step is built** (2026-12-27, feature `fa22c8b9`): one script
-that sends a commit to a rootless container there, builds it and runs a suite, `scripts/remote-build.sh`, guide in
-`resources/remote-build.md`. It has the sync, the exit code and a kept store of sections 3.1 and 3.3; it has no guest, no bucket
-and no slots beyond one run per store, and Layers 2 and 3 do not run there. The guests of section 6 are the next step (feature `f43033cd`).
+Status: **a study with a recommendation; its guests are built** (feature `f43033cd`), after a smaller first step
+(2026-12-27, feature `fa22c8b9`). `scripts/remote-build.sh` sends a commit there, builds it and runs a suite, in a rootless container
+or, with `--vm`, in a throwaway guest from an image of `master`; guide in `resources/remote-build.md`. The guests are section 6's
+point 2, with two differences: their network is a user-space one (`passt`), without a bridge or forwarding on the host, and their disks are
+in memory. There is no bucket, and nothing sends a build back to the laptop when the slots are full: the script says so and stops.
 
 The study: projectz feature `48a97508`, 2026-12-23. The owner
 asked how the robots that implement features could use a rented 8-core server: for compilation only, or by
@@ -305,6 +306,8 @@ Not recommended: containers as a separate mechanism on this machine; the relay o
 that takes can write to.
 
 ## 7. What was not measured
+
+As of the study; what the guests of feature `f43033cd` have measured since is in `resources/remote-build.md`.
 
 - Anything with the shipped `buckette` service; `pace` was tried against a local stand-in only.
 - The full test suite to its end, and any Layer 3 spec beyond the smoke test, in a guest or on the server.

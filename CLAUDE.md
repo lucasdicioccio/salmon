@@ -57,6 +57,7 @@ cabal build all
 cabal build salmon-migrator
 cabal test salmon-ops-recipes
 scripts/remote-build.sh                    # the same two on another machine, some tests left out: resources/remote-build.md
+scripts/remote-build.sh --vm               # the same in a throwaway virtual machine there, podman, systemd and qemu tests included
 cabal build --project-file=cabal.perso.project salmon-ops-recipes-experimental   # local file, see below
 cabal test --project-file=cabal.acme.project salmon-ops-acme   # not in `cabal build all`; pebble cases need podman
 (cd rs && cargo test)                      # the protocol crate and the join kit; no windowing libraries needed
@@ -248,6 +249,7 @@ Details for each are in `resources/module-notes.md` under the same names.
 | Small projects (containers, apps behind a tunnel, sign-in fronts) and kitchen-sink sites behind one nginx, `salmon-sites` (experimental package; run on a public machine) | `SreBox.PublicSites`, `SreBox.TunnelledApp` in `salmon-ops-recipes-experimental` | |
 | Many experiments from a laptop behind one sign-in, `salmon-publish` | `SreBox.Experiments`, `Nginx.Edge` (`edge_gate`), `SsoFront` (`ssoShared`), `SreBox.PublicSites` (`experiments`) | `resources/salmon-apps.md` |
 | microdns, a delegated public zone, ufw | `SreBox.{MicroDNS,MicroDNSZone}`, `Nodes/Ufw.hs` | |
+| Throwaway virtual machines for builds and tests | `SreBox.ThrowawayVms`, `scripts/throwaway-vm/` | `resources/remote-build.md`, `specs/dev-on-server.md` |
 | WireGuard mesh, UPnP port mapping, NetBird peer | `SreBox.WireGuardMesh`, `Nodes/{PortMapping,Netbird}.hs` | `specs/wireguard-mesh.md` |
 | qemu harness and live demo, guest trees built without root | `salmon-apps/src/QemuPgHaToy.hs`, `Test.PostgresVms`, `Nodes/Debian/RootlessTree.hs` | `specs/qemu-test-vms.md` |
 | Rust clients of `serve --http` (experimental) | `rs/salmon-serve-client/`, `rs/salmon-gpui/`, `rs/fixtures/` | |
