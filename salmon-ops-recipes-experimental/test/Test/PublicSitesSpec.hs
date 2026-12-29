@@ -402,6 +402,10 @@ tests =
                 ds = [AgentsHere plan, AgentsAt there plan]
             mapM_ (\d -> assertEqual "" (Just d) (Aeson.decode (Aeson.encode d))) ds
             assertBool "" ("agents-only-there" `elem` shorthands (AgentsHere plan))
+            let google who = plan{plan_agents = agents{AgentsExe.agents_keys = [AgentsExe.Key "main" (AgentsExe.FromGoogle (AgentsExe.GoogleSecret "made-up-project" "llm-main" "latest" Nothing who))]}}
+                reader = Just "serviceAccount:agents@made-up-project.iam.gserviceaccount.com"
+                grants = length . filter (== "gcp-iam-binding") . shorthands
+            assertEqual "who may read a key of Google's is said by the machine that declares, when asked to" [1, 0, 0] (map grants [AgentsAt there (google reader), AgentsAt there (google Nothing), AgentsHere (google reader)])
             assertEqual "nothing is sent of an invalid one" ["agents-refused"] (shorthands (AgentsAt there plan{plan_agents = agents{AgentsExe.agents_agents = []}}))
         ]
   where

@@ -12362,6 +12362,37 @@ on every endpoint renders what it did.
 `up` and at every `check` of the key file. While the store is sealed, `run up` of agents-exe fails at that node and says so; the
 running service has its `keys.json` and goes on, also through its own restart. See `SreBox.OpenBao`.
 
+**`FromGoogle`** (card `e41c6849`): the same shape. `sendKey` makes no node; the running machine reads the version with
+`Gcp.SecretManager.accessSecretVersion`, at `up` and at every `check` of the key file (`keyFile`, now a function of its own, so that
+the tests run the node the service stands on). Load-bearing:
+- **`gcloud` never acts as whoever logged in there**: every inherited `CLOUDSDK_*` (but `CLOUDSDK_PYTHON*`) and `GOOGLE_*` is dropped,
+  and its configuration is a new `0700` directory in the temporary directory, removed after the read; its log file is off. So the
+  identity is the credential named (`CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE`, by path) or the machine's service account. A
+  named credential that is missing is a failure: `gcloud` is not started, which could have used the machine's account.
+- **gcloud's words are dropped** (`accessTrouble`), as OpenBao's are. `secretFile` still quotes them; it is unchanged.
+- An empty payload is gcloud exiting 0 with nothing: `readKey` refuses it. One key that fails leaves the whole file as it was.
+- 120 s, then gcloud's launcher gets a `SIGTERM` and the read has failed.
+- **Who may read** (`google_reader`) is said by the declaring machine only (`readersGranted` in `agentsAt`'s `there_before`):
+  `secretAccessor` on the secret, never the project; groups, pools and `allUsers` are refused. The machine that runs never grants.
+  A dropped reader keeps its access. `Iam.interpretBindingPolicy` looks for the role and the member anywhere in the
+  policy: a member with another role there, beside somebody with this one, passes for granted, and then the read fails.
+- Where a key comes from is in no node, note or file: under `serve` a changed source is not a changed node, as with OpenBao.
+
+**Run** (2026-12-29), a stand-in for `gcloud` that keeps secrets, versions, their state and who may read them:
+Layer 0, `Test.GoogleKeysSpec` (QuickCheck: passes over random histories of two secrets and a file against a model; grants
+against every secret and reader), `Test.AgentsExeSpec` (the source changes nothing rendered), `Test.PublicSitesSpec`. Layer 2, a
+unit of the user's systemd that stands on the key file: one restart for a new version, none for the same key, a refusal or another source.
+**Not run**: anything against Google; `agentsOp` as a whole with this source; the 120 s. **Assumed, not verified**: the words
+`PERMISSION_DENIED`, `NOT_FOUND`, `FAILED_PRECONDITION` (a disabled version) in gcloud's errors: a different word is still a failure, said less
+well; that a disabled newest version makes `latest` fail (documented: `latest` is the version created last, and a disabled one cannot be
+read); that `gcloud` with an empty configuration takes the instance's account (documented for the bundled one); the credential override
+with a federation file (it worked on 2026-12-22 with a service account's key, for other commands: `Test.GcpLive`); a certificate as
+the machine's identity, and that Secret Manager takes a `principal://` member.
+Read on 2026-12-29, under `https://docs.cloud.google.com/`: `secret-manager/docs/access-secret-version` (the scope), `.../access-control` (the role, on one
+secret), `.../best-practices`, `.../disable-secret-version`, `.../reference/rest/v1/projects.secrets.versions/access` (`latest`), `sdk/gcloud/reference/secrets/versions/access`,
+`compute/docs/access/authenticate-workloads`, `iam/docs/workload-identity-federation-with-x509-certificates`, `iam/docs/keys-create-delete`,
+`iam/docs/access-change-propagation` (2 minutes, 7 or more at times).
+
 ### `SreBox.AgentsExe.Sessions`: a rootless Podman container per conversation (card `a9ee91fb`)
 
 agents-exe runs on the machine, not in a container, and starts its containers itself; no socket is shared. Without `agents_sessions`

@@ -37,7 +37,9 @@ the summary itself, so on the agent's own endpoint.)
 place: 'sendKey' is what the machine that declares does about it, 'readKey'
 how the machine that runs gets the bytes. 'FromFile' is a file sent over ssh;
 'FromOpenBao' a secret of an OpenBao store ("SreBox.OpenBao"), which the
-machine that runs asks for with the credential of its own. They are read when a node runs, put
+machine that runs asks for with the credential of its own; 'FromGoogle' a
+secret of Google Secret Manager, which that machine asks for with @gcloud@, as
+itself or with a credential file. They are read when a node runs, put
 together into agents-exe's key file, and are in no note, argument, unit,
 report or digest. agents-exe reads that file when it starts, so a key that
 changes restarts the service (runs under way are stored as stopped, sessions
@@ -90,9 +92,14 @@ module SreBox.AgentsExe (
     -- * Where keys come from
     KeySource (..),
     BaoSecret (..),
+    GoogleSecret (..),
     sendKey,
+    readerBindings,
+    readersGranted,
     readKey,
+    readKeyWith,
     keyFileBytes,
+    keyFile,
 
     -- * Pure parts
     templateOf,
@@ -132,7 +139,7 @@ import qualified Data.ByteString as ByteString
 import qualified Data.ByteString.Char8 as C8
 import qualified Data.ByteString.Lazy as LByteString
 import qualified Data.Char as Char
-import Data.List (group, sort)
+import Data.List (group, nub, sort)
 import Data.Maybe (fromMaybe, isJust, isNothing)
 import Data.Text (Text)
 import qualified Data.Text as Text
@@ -148,9 +155,12 @@ import System.Process.ByteString (readCreateProcessWithExitCode)
 import Salmon.Actions.UpDown (CheckResult (..))
 import Salmon.Builtin.Extension
 import qualified Salmon.Builtin.Nodes.Debian.OS as Debian
-import Salmon.Builtin.Nodes.Binary (justInstall)
+import Salmon.Builtin.Nodes.Binary (Binary, justInstall)
 import Salmon.Builtin.Nodes.Debian.Package (Package (..), deb)
 import qualified Salmon.Builtin.Nodes.Filesystem as FS
+import Salmon.Builtin.Nodes.Gcp.Core (Project (..))
+import qualified Salmon.Builtin.Nodes.Gcp.Iam as Iam
+import qualified Salmon.Builtin.Nodes.Gcp.SecretManager as SecretManager
 import qualified Salmon.Builtin.Nodes.Readiness as Readiness
 import qualified Salmon.Builtin.Nodes.SecretDelivery as SecretDelivery
 import qualified Salmon.Builtin.Nodes.Ssh as Ssh
@@ -253,6 +263,8 @@ data KeySource
     | -- | a secret of an OpenBao store ("SreBox.OpenBao"), asked for by the
       -- machine that runs
       FromOpenBao BaoSecret
+    | -- | a secret of Google Secret Manager, asked for by the machine that runs
+      FromGoogle GoogleSecret
     deriving (Eq, Show)
 
 {- | A field of a secret, and the client that reads it: a credential file __on
@@ -269,24 +281,49 @@ data BaoSecret
     }
     deriving (Eq, Show, Generic)
 
--- | @{"file": PATH}@ or @{"openbao": {"credential": PATH, "path": PATH, "field": NAME}}@
+-- | A secret whose whole content is the key, and who reads it. None of it is secret.
+data GoogleSecret
+    = GoogleSecret
+    { google_project :: Text
+    , google_secret :: Text
+    , google_version :: Text
+    -- ^ a number, or @latest@ (when not said): the version made last
+    , google_credential :: Maybe FilePath
+    -- ^ a credential file __on the machine that runs__, for one that is not
+    -- Google's; without it the machine is asked for its own service account
+    , google_reader :: Maybe Text
+    -- ^ who that machine is for Google, @serviceAccount:EMAIL@ or
+    -- @principal:\/\/iam.googleapis.com\/...@: the machine that declares lets it
+    -- read this secret ('readersGranted'). Without it, somebody else has.
+    }
+    deriving (Eq, Show, Generic)
+
+{- | @{"file": PATH}@, @{"openbao": {"credential": PATH, "path": PATH, "field": NAME}}@
+or @{"google": {"project": ID, "secret": NAME, "version": VERSION, "credential": PATH, "reader": MEMBER}}@
+-}
 instance FromJSON KeySource where
     parseJSON = Aeson.withObject "key source" $ \o -> do
         file <- o Aeson..:? "file"
         secret <- o Aeson..:? "openbao"
-        case (file, secret) of
-            (Just path, Nothing) | length o == 1 -> pure (FromFile path)
-            (Nothing, Just at) | length o == 1 -> pure (FromOpenBao at)
-            _ -> fail "a key comes from a \"file\" or from \"openbao\""
+        google <- o Aeson..:? "google"
+        case (file, secret, google) of
+            (Just path, Nothing, Nothing) | length o == 1 -> pure (FromFile path)
+            (Nothing, Just at, Nothing) | length o == 1 -> pure (FromOpenBao at)
+            (Nothing, Nothing, Just at) | length o == 1 -> pure (FromGoogle at)
+            _ -> fail "a key comes from a \"file\", from \"openbao\" or from \"google\""
 
 instance ToJSON KeySource where
     toJSON source = case source of
         FromFile path -> Aeson.object ["file" .= path]
         FromOpenBao at -> Aeson.object ["openbao" .= at]
+        FromGoogle at -> Aeson.object ["google" .= at]
 
 instance FromJSON BaoSecret where
     parseJSON = Aeson.withObject "openbao" $ \o -> Aeson.genericParseJSON (options 7) (Aeson.Object (o <> KeyMap.singleton "field" "value"))
 instance ToJSON BaoSecret where toJSON = Aeson.genericToJSON (options 7)
+instance FromJSON GoogleSecret where
+    parseJSON = Aeson.withObject "google" $ \o -> Aeson.genericParseJSON (options 7) (Aeson.Object (o <> KeyMap.singleton "version" "latest"))
+instance ToJSON GoogleSecret where toJSON = Aeson.genericToJSON (options 7)
 
 instance FromJSON Agents where
     parseJSON = Aeson.withObject "agents" $ \o -> do
@@ -372,6 +409,24 @@ sourceProblems name source = case source of
         ["the credential of the key \"" <> name <> "\" has no absolute path without a line break" | not (isAbsolute at.secret_credential) || any Char.isControl at.secret_credential]
             <> ["the key \"" <> name <> "\": " <> why | why <- OpenBao.pathProblems at.secret_path]
             <> ["the key \"" <> name <> "\" names no field of its secret" | Text.null at.secret_field || Text.any Char.isControl at.secret_field]
+    -- the names are words of a command line and of a resource's address
+    FromGoogle at ->
+        ["the key \"" <> name <> "\" has the project \"" <> at.google_project <> "\", which is not a project id" | not (named 30 Char.isAsciiLower (\c -> Char.isAsciiLower c || Char.isDigit c || c == '-') at.google_project)]
+            <> ["the key \"" <> name <> "\" has the secret \"" <> at.google_secret <> "\", which is not the name of one: letters, digits, '-' and '_'" | not (named 255 (/= '-') wordly at.google_secret)]
+            <> ["the key \"" <> name <> "\" has the version \"" <> at.google_version <> "\", which is neither a number nor a name like \"latest\"" | not (named 63 (/= '-') wordly at.google_version)]
+            <> ["the credential of the key \"" <> name <> "\" has no absolute path without a line break" | Just path <- [at.google_credential], not (isAbsolute path) || any Char.isControl path]
+            <> ["the reader of the key \"" <> name <> "\" is neither serviceAccount:EMAIL nor principal://iam.googleapis.com/..., one machine and nobody else" | Just who <- [at.google_reader], isNothing (principalOf who)]
+  where
+    named n begins inside t = Text.length t <= n && (begins . fst <$> Text.uncons t) == Just True && Text.all inside t
+    wordly c = Char.isAscii c && (Char.isAlphaNum c || c `elem` ("-_" :: String))
+
+-- | One identity. A group, a whole pool or everybody is refused: the access is the machine's.
+principalOf :: Text -> Maybe Iam.Principal
+principalOf who
+    | Text.any (\c -> Char.isSpace c || Char.isControl c || c `elem` ("*\"'" :: String)) who = Nothing
+    | Just email <- Text.stripPrefix "serviceAccount:" who, [user, domain] <- Text.splitOn "@" email, not (Text.null user || Text.null domain) = Just (Iam.ServiceAccount email)
+    | Just subject <- Text.stripPrefix "principal://iam.googleapis.com/" who, not (Text.null subject) = Just (Iam.Federated who)
+    | otherwise = Nothing
 
 tshow :: (Show a) => a -> Text
 tshow = Text.pack . show
@@ -394,12 +449,35 @@ sendKey r opts remote elevation a k = case k.key_from of
          in ([SecretDelivery.uploadSecretFile opts r Debian.ssh (SecretDelivery.SecretUpload path remote placed elevation)], k{key_from = FromFile there})
     -- the machine that runs asks by itself
     FromOpenBao _ -> ([], k)
+    FromGoogle _ -> ([], k)
+
+{- | What the keys' readers ('google_reader') have to be allowed: to read each
+one's own secret, that secret and nothing of the project.
+-}
+readerBindings :: Agents -> [Iam.IamBinding]
+readerBindings a =
+    nub
+        [ Iam.IamBinding who "roles/secretmanager.secretAccessor" ("projects/" <> at.google_project <> "/secrets/" <> at.google_secret)
+        | Key _ (FromGoogle at) <- a.agents_keys
+        , Just who <- [principalOf =<< at.google_reader]
+        ]
+
+{- | 'readerBindings' as nodes, for the machine that declares and whoever is
+signed in to @gcloud@ there; @run down@ takes them back. Never for the machine
+that runs, which would have to be able to give itself access.
+-}
+readersGranted :: Reporter Iam.Report -> Track' (Binary "gcloud") -> Agents -> [Op]
+readersGranted r gcloud a = map (Iam.iamBinding r gcloud) (readerBindings a)
 
 {- | The key's bytes, on the machine that runs agents-exe. What is wrong is
 said without what is in it.
 -}
 readKey :: KeySource -> IO (Either Text ByteString.ByteString)
-readKey source = case source of
+readKey = readKeyWith "gcloud"
+
+-- | 'readKey' with another program for @gcloud@.
+readKeyWith :: FilePath -> KeySource -> IO (Either Text ByteString.ByteString)
+readKeyWith gcloud source = case source of
     FromFile path -> do
         got <- try (ByteString.readFile path) :: IO (Either IOException ByteString.ByteString)
         pure $ case got of
@@ -409,6 +487,10 @@ readKey source = case source of
         credential <- OpenBao.readCredential s.secret_credential
         got <- either (pure . Left) (\c -> either (Left . ((s.secret_path <> ": ") <>) . OpenBao.explain) Right <$> OpenBao.readValue c s.secret_path s.secret_field) credential
         pure (got >>= either (Left . ((s.secret_path <> " ") <>)) Right . oneLine . Text.encodeUtf8)
+    FromGoogle s -> do
+        got <- SecretManager.accessSecretVersion gcloud (SecretManager.SecretAccess (Project s.google_project) s.google_secret s.google_version s.google_credential)
+        let called = "the version " <> s.google_version <> " of the secret " <> s.google_secret
+        pure (either (Left . ((called <> ": ") <>)) (either (Left . ((called <> " ") <>)) Right . oneLine) got)
   where
     oneLine bytes
         | ByteString.null trimmed = Left "is empty"
@@ -422,6 +504,18 @@ keyFileBytes :: [(Text, ByteString.ByteString)] -> ByteString.ByteString
 keyFileBytes keys =
     LByteString.toStrict . Aeson.encode $
         Aeson.object ["keys" .= [Aeson.object ["id" .= name, "value" .= Text.decodeUtf8Lenient value] | (name, value) <- keys]]
+
+{- | The key file, written again when a key is another one. One key that cannot
+be read, or is empty, fails the node before anything is written: the file stays
+as it was, with every key. An 'IO' content leaves no digest in the notes.
+-}
+keyFile :: (KeySource -> IO (Either Text ByteString.ByteString)) -> FS.Ownership -> FilePath -> [Key] -> Op
+keyFile reading ownership path keys =
+    amended (\x -> x{notes = x.notes <> ["the keys " <> Text.intercalate ", " (map (.key_id) keys) | not (null keys)]}) $
+        FS.filecontentsWith ownership (FS.FileContents path assembled)
+  where
+    assembled :: IO ByteString.ByteString
+    assembled = keyFileBytes <$> mapM (\k -> either failing (pure . (,) k.key_id) =<< reading k.key_from) keys
 
 -------------------------------------------------------------------------------
 
@@ -849,14 +943,9 @@ service source r a =
 
     dropped = FS.filecontents (FS.FileContents (dropInPath a) (dropIn a))
 
-    -- an 'IO' content leaves no digest in the notes
     keys =
-        amended (\x -> x{help = "the key file of " <> a.agents_name, notes = x.notes <> ["the keys " <> Text.intercalate ", " (map (.key_id) a.agents_keys) | not (null a.agents_keys)]}) $
-            (FS.filecontentsWith (FS.Ownership (Just a.agents_name) (Just a.agents_name) (Just 0o400)) (FS.FileContents (keysPath a) assembled)){predecessors = deps [settings]}
-    assembled :: IO ByteString.ByteString
-    assembled = do
-        got <- mapM (\k -> either failing (pure . (,) k.key_id) =<< readKey k.key_from) a.agents_keys
-        pure (keyFileBytes got)
+        amended (\x -> x{help = "the key file of " <> a.agents_name}) $
+            (keyFile readKey (FS.Ownership (Just a.agents_name) (Just a.agents_name) (Just 0o400)) (keysPath a) a.agents_keys){predecessors = deps [settings]}
 
     program = (installed source a `inject` state) `inject` runtime
     -- what a build of agents-exe is linked to, beyond a bare Ubuntu

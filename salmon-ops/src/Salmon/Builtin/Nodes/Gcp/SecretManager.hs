@@ -28,21 +28,36 @@ module Salmon.Builtin.Nodes.Gcp.SecretManager (
     SecretFile (..),
     secretFile,
     SecretFetchFailed (..),
+
+    -- * A read without a node
+    SecretAccess (..),
+    accessSecretVersion,
+    accessEnvironment,
+    accessTrouble,
+
+    -- * Reports and commands
     Report (..),
     SecretManagerCommand (..),
     secretManagerCommand,
 ) where
 
-import Control.Exception (Exception, throwIO)
+import Control.Exception (Exception, IOException, bracket, throwIO, try)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as ByteString
+import Data.List (isPrefixOf)
+import Data.Maybe (maybeToList)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
 import qualified Data.Text.Encoding.Error as TextError
 import GHC.IO.Exception (ExitCode (..))
-import System.Directory (doesFileExist)
+import System.Directory (doesFileExist, getTemporaryDirectory, removePathForcibly)
+import System.Environment (getEnvironment)
+import System.FilePath ((</>))
+import System.Posix.Temp (mkdtemp)
+import System.Process (CmdSpec (..), CreateProcess (..))
 import System.Process.ByteString (readCreateProcessWithExitCode)
+import System.Timeout (timeout)
 
 import Salmon.Op.KeptAtShutdown (keptAtShutdown)
 import Salmon.Actions.UpDown (CheckResult (..))
@@ -274,6 +289,87 @@ secretFile r gcloudTrack file =
         pure $ case code of
             ExitSuccess -> Right out
             ExitFailure n -> Left (n, Text.take 400 (Text.strip (Text.decodeUtf8With TextError.lenientDecode err)))
+
+-------------------------------------------------------------------------------
+
+-- | A version of a secret, and who reads it. Public: the names, and a path.
+data SecretAccess = SecretAccess
+    { accessProject :: Project
+    , accessSecret :: Text
+    , accessVersion :: Text
+    -- ^ @latest@, or a version number
+    , accessCredential :: Maybe FilePath
+    -- ^ a credential file on this machine: a service account's key, or the
+    -- configuration of a workload identity pool. Without one the machine
+    -- signs in as itself, which only a machine of Google's can.
+    }
+    deriving (Eq, Show)
+
+{- | The bytes of a version, for a node that puts them in a file of its own
+making ('secretFile' is the node for a secret that /is/ a file). On a failure,
+why, in words of this module: @gcloud@'s are dropped.
+
+It never acts as somebody who logged in with @gcloud@ on this machine: its
+configuration is a new private directory, gone afterwards ('accessEnvironment').
+@latest@ is the version made last, whatever its state: disabled, it is a
+failure, and no earlier version is taken instead.
+
+The first argument is the program, @gcloud@.
+-}
+accessSecretVersion :: FilePath -> SecretAccess -> IO (Either Text ByteString)
+accessSecretVersion program access = do
+    credential <- maybe (pure True) doesFileExist access.accessCredential
+    if not credential
+        then pure (Left ("there is no credential at " <> maybe "" Text.pack access.accessCredential))
+        else do
+            tmp <- getTemporaryDirectory
+            done <- try . bracket (mkdtemp (tmp </> "salmon-gcloud-")) removePathForcibly $ \config -> do
+                inherited <- getEnvironment
+                timeout accessMicroseconds $
+                    readCreateProcessWithExitCode command{env = Just (accessEnvironment access.accessCredential config inherited)} ""
+            pure $ case done of
+                Left (_ :: IOException) -> Left "gcloud could not be run"
+                Right Nothing -> Left "Google did not answer in time"
+                Right (Just (ExitSuccess, out, _)) -> Right out
+                Right (Just (ExitFailure n, _, err)) -> Left (accessTrouble n err)
+  where
+    command = case prepare secretManagerCommand (VersionsAccess access.accessProject access.accessSecret access.accessVersion) of
+        p | RawCommand _ args <- p.cmdspec -> p{cmdspec = RawCommand program args}
+        p -> p
+
+accessMicroseconds :: Int
+accessMicroseconds = 120 * 1000000
+
+{- | @gcloud@'s environment for a read: the one there is, without what says who
+is signed in or where to, then a configuration directory of its own, no log
+file, and the credential by its path.
+-}
+accessEnvironment :: Maybe FilePath -> FilePath -> [(String, String)] -> [(String, String)]
+accessEnvironment credential config inherited =
+    filter (not . dropped . fst) inherited
+        <> [ ("CLOUDSDK_CONFIG", config)
+           , ("CLOUDSDK_CORE_DISABLE_FILE_LOGGING", "1")
+           , ("CLOUDSDK_CORE_DISABLE_PROMPTS", "1")
+           ]
+        <> [("CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE", path) | path <- maybeToList credential]
+  where
+    -- CLOUDSDK_PYTHON... says how gcloud is started on this machine
+    dropped name = ("CLOUDSDK_" `isPrefixOf` name && not ("CLOUDSDK_PYTHON" `isPrefixOf` name)) || "GOOGLE_" `isPrefixOf` name
+
+{- | What a failed read means, from @gcloud@'s exit code and standard error,
+without a word of the latter.
+-}
+accessTrouble :: Int -> ByteString -> Text
+accessTrouble n err
+    | says "ACCESS_TOKEN_SCOPE_INSUFFICIENT" = "this machine's access scopes leave Secret Manager out: it needs cloud-platform"
+    | says "PERMISSION_DENIED" = "Google does not allow it, or there is no such secret (PERMISSION_DENIED)"
+    | says "NOT_FOUND" = "Google has no such secret or version (NOT_FOUND)"
+    | says "FAILED_PRECONDITION" = "the version cannot be read: it is disabled or destroyed (FAILED_PRECONDITION)"
+    | says "UNAUTHENTICATED" || says "active account" = "nobody is signed in to Google here"
+    | says "invalid_grant" || says "auth tokens" = "Google does not take this machine's sign-in"
+    | otherwise = "gcloud could not read it (exit " <> Text.pack (show n) <> ")"
+  where
+    says what = what `ByteString.isInfixOf` err
 
 -------------------------------------------------------------------------------
 
