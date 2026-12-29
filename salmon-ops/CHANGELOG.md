@@ -8,6 +8,8 @@
   renders the same files, and the upgrade by itself restarts nothing. The next `run up` restarts HAProxy **once** on a box whose
   unit still has the early digest: one applied only once since it was set up or last changed. It would have without the upgrade.
   Needs systemd 248 or later (as `PgBouncer` does). `Haproxy.setupUnit` (new): `setup` for a given unit.
+* `LlamaServer`: `curlRequest`, `splitStatus`, `serverUnit` are exported (used by `SreBox.LlmServer`, `salmon-ops-recipes`). Declarations render
+  what they did. The release archive is unpacked as root's own files, not its builder's; a second `run down` succeeds.
 * `Salmon.Builtin.Nodes.NetInterface` (new): an interface up, its IPv4 addresses, the default route and `resolv.conf`, set by asking
   the kernel over netlink (`Salmon.Builtin.Netlink`, new) and not with `ip`. An interface, a route or a file that somebody else
   set up is refused unless the declaration says to take it over; `down` removes only what the nodes added.

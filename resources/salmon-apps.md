@@ -61,6 +61,7 @@ entry says so, and says against what.
 | `salmon-pgvector-demo` | index a directory into pgvector, then search it by similarity | no | Layer 0; the recipe's nodes once in a container (Layer 2), not through the binary |
 | `salmon-init-locally` | the salmon user, its sudoers entry, an authorized key, on this machine or on another over ssh; then a service that follows a registry, whose documents can declare files, services, containers and web sites | no | the remote runs, and each kind of a document, against throwaway Ubuntu containers (Layer 2) |
 | `salmon-openbao` | an OpenBao secret store whose keys only its holders have, with one credential per client; agents-exe's keys can come from it | no | a real server in a rootless container (Layer 2), and the binary by hand as root in a container |
+| `salmon-llm` | a language model for chat and tool calls on a machine, llama.cpp with an OpenAI-style endpoint and a key; agents-exe can use it | no | by hand as root in a container with systemd: a 3B model, chat and tool calls from agents-exe |
 | `salmon-microdns-zone` | one delegated DNS zone served on this machine's public address | no | by hand on a rented machine, for a zone really delegated to it |
 | `salmon-throwaway-vms` | throwaway virtual machines for builds and tests, given out by this machine | no | by hand on a rented machine, with real builds and test runs |
 | `salmon-fleet` | the controller's side of pull mode: fold status documents, make and use signing keys | yes | Layer 0 |
@@ -595,6 +596,105 @@ test suite as a user, and by hand with these commands as root inside a container
 with systemd. agents-exe asked a stand-in for an LLM service with a key from the
 store. **Not run**: a real server, ssh, a real reboot, an upgrade of the image.
 
+### salmon-llm
+
+A language model of your own for chat, with tool calls, on a server's processor:
+[llama.cpp](https://github.com/ggml-org/llama.cpp) behind an OpenAI-style
+endpoint. Nobody else sees the conversations, and there is no bill. Expect a
+small model and slow answers (figures below).
+
+You need: a server with systemd and `apt`, root on it, and memory for the model.
+`llm.json`:
+
+```json
+{ "model":
+    { "name": "granite-4.2-3b"
+    , "url": "https://huggingface.co/ibm-granite/granite-4.2-3b-GGUF/resolve/c40945d71cd90f249a56985e8155551a9188dc30/granite-4.2-3b-Q4_K_M.gguf"
+    , "sha256": "e0406663965846ae22a403456eb826ccce5f450840491f71952f18a7cb78e7d5"
+    , "licence": "Apache-2.0" }
+, "key_file": "/etc/salmon-llm/main.key"
+, "memory_mb": 4096, "threads": 4, "context": 16384, "thinking": false }
+```
+
+On the server, as root, a key and then the model:
+
+```sh
+mkdir -p /etc/salmon-llm && (umask 077; openssl rand -hex 32 > /etc/salmon-llm/main.key)
+salmon-llm config --file llm.json > llm.directive     # no secret in it
+salmon-llm run up < llm.directive
+```
+
+`run up` ends when the model answers at `http://127.0.0.1:8080/v1`, to who has
+the key and to nobody else. It starts again with the machine.
+
+**agents-exe on it**: in `agents.json` of
+[`salmon-sites config agents`](#salmon-sites-config-agents), for an agents-exe on
+the same server, an endpoint and its key. Nothing else is needed:
+
+```json
+, "endpoints": [ {"name": "local", "url": "http://127.0.0.1:8080/v1", "key": "local"} ]
+, "keys":      [ {"id": "local", "from": {"file": "/home/me/keys/llm"}} ]
+```
+
+and `"endpoint": "local", "model": "granite-4.2-3b"` in an agent, in its
+`compaction`, or in both. The key's file is on the machine where you run
+`salmon-sites config`: a copy of `main.key`, or that file itself without `--at`.
+
+- **The model** is any GGUF file, for a model whose chat template has tool calls
+  (`"tools": false` takes one without). It is downloaded once to
+  `/var/lib/salmon-llm/models/DIGEST.gguf`, refused when its digest is another, and
+  kept by `run down`. A machine without internet: put the file there first. Whether
+  its licence suits you is yours to say; `licence` is only shown.
+- **`memory_mb`** is all the service may use. Before anything is touched,
+  llama.cpp says what the model takes with this context, and `run up` refuses,
+  with the figure to give, when it is more than declared or than the machine has.
+- **`context`** is the length of one conversation in tokens: system prompt, tools,
+  tool results and answers. A longer one is refused by the server, so let the
+  agent compact before: for 16384, an `at_bytes` of 30000. `"parallel": 2` answers
+  two conversations at a time, each with a context, and its memory, of its own.
+- **`threads`**: the number of real cores, or fewer to leave some to others.
+- **`thinking`**: a model that reasons first does so for hundreds of tokens, which
+  is slow here, and more often right. `false` turns it off, `true` on.
+- **`prompt_cache_mb`** (0 when not said) keeps conversations that are not being
+  answered, so that going back to one does not read it all again. It counts in
+  `memory_mb`.
+- **From another machine**, on a private network only, and with a certificate you
+  provide, so that the key is not sent in the clear:
+  `"listen": {"address": "10.0.0.5", "port": 8443, "tls": {"name": "llm.internal.example", "certificate": "/etc/tls/llm.crt", "key": "/etc/tls/llm.key"}}`.
+  The endpoint is then `https://llm.internal.example:8443/v1`, and the other machine
+  has to resolve that name and trust the certificate. An agents-exe with `sessions`
+  needs `"reach": ["10.0.0.5:8443"]` too. Public addresses are refused, and `0.0.0.0`.
+- **Another key**: write the file, `run up`. The server restarts, the old key stops
+  working.
+- **Another llama.cpp**: `"release": {"build": "bNNNN", "url": ..., "sha256": ...}`,
+  the archive for the processor from its releases page. The one not named is 1.2.0
+  (b13368) for x86-64. The one before stays in `/usr/local/lib/salmon-llm/main`.
+- **Two models**: another file with another `"name"` and `port`.
+- **It does not start**: `journalctl -u salmon-llm-main`. After three failed starts
+  systemd stops trying, until the next `run up`.
+- **`run down`** removes the service and llama.cpp. The model, the account, the key
+  and the Debian packages stay.
+
+**How well it does.** The model above (3B, 4 bits, 2.2 GB, by IBM, Apache-2.0), on 4
+threads of a Xeon E5-1410 v2 (no AVX2): it reads 20 tokens a second and writes 8.5, in
+3.5 GiB. The first answer of a conversation with three tools takes half a minute,
+a question with one tool call about ten seconds. Of 156 questions asked through
+agents-exe, 142 were answered right: 116 of the 130 that needed tools. What failed:
+two tools to use one after the other, two questions in one, the largest of a list
+of numbers found by looking at it instead of with a command, twice a call
+written as text, which nothing runs, and one run that ended with an error. With `"thinking": true` it was right on 29 of
+30, against 25 of the same 30 without, but took a minute instead of twenty
+seconds, and once thought for so long that agents-exe gave up (it waits ten
+minutes). Do not take its answers on trust.
+As the one that writes summaries it did poorly in the one try: the summary was
+written, and the agent stopped short of the answer after it.
+
+**Run** by hand, as root in a container with systemd, with a real agents-exe: chat,
+tool calls, a wrong key, no key, a new key, a model that does not fit, a second
+model with a certificate on a private address. **Not run**: a GPU (it is not used),
+arm64, a real server's reboot, agents-exe set up by `salmon-sites config agents`
+itself on this endpoint, `run serve`, `parallel` above 1.
+
 ### salmon-microdns-zone
 
 [microdns](https://github.com/lucasdicioccio/microdns) as the authoritative
@@ -1037,6 +1137,8 @@ agents-exe. Without `--at` it does the same on the machine it runs on, as root.
   no argument, unit, log or report. A new key is used from the restart on. They
   can come from an OpenBao store instead ([salmon-openbao](#salmon-openbao)).
 - **An endpoint without a `key`** is asked without authentication.
+- **A model of your own** on that server or a private network:
+  [salmon-llm](#salmon-llm).
 - **Compaction**: when a conversation passes `at_bytes`, or somebody asks for it,
   the summary is written by `cheap`, with its key. The size counts answers and
   tool results; what people type is not counted by agents-exe. A template that

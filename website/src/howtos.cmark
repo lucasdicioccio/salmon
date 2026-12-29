@@ -62,6 +62,7 @@ sections live inside a longer guide; the guide around them explains why.
 - [Let the server order its own certificate (`--acme-domain`)](/docs-serve-supervision.html#a-certificate-it-orders-itself---acme-domain)
 - [Set up a machine, here or over ssh, and have it follow a registry](/docs-salmon-apps.html#salmon-init-locally)
 - [Keep secrets in an OpenBao store](/docs-salmon-apps.html#salmon-openbao)
+- [Run a language model of your own, for agents-exe](/docs-salmon-apps.html#salmon-llm)
 
 ## Postgres
 

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+* `SreBox.LlmServer` (new): a language model for chat and tool calls, llama.cpp's server with an OpenAI-style endpoint: the model
+  by its digest, held to a declared memory and refused beforehand when it does not fit, with a key, on this machine or a
+  private network.
 * `SreBox.SmallMachine` (new), `SreBox.MinimalImage.imageWith`: a small machine whose supervisor is salmon, which brings the
   network up and then runs one program. A machine disk can name servers to resolve with (`machine_nameservers`).
 * `SreBox.MinimalImage` (new): machine images for one stateless job without a distribution, a shell or a login, from pinned

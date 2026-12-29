@@ -262,6 +262,7 @@ above, where this project's own conventions get enforced:
 | `Initialize`, `RemoteBootstrap`, `FollowService` | a machine's first setup, here or over ssh, then its follower service |
 | `JWTSigning` | JWT signing key management |
 | `MicroDNS`, `MicroDNSZone` | a minimal DNS server setup; one delegated public zone |
+| `LlmServer` | a llama.cpp server for chat and tool calls, held to declared memory, behind a key |
 | `OpenBao` | an OpenBao secret store and its clients' credentials |
 | `PgVectorDemo` | files embedded and searched in pgvector |
 | `PinnedEgress` | a service whose traffic can only leave through a WireGuard tunnel |
@@ -310,6 +311,7 @@ command line and what of it has been run:
 | `salmon-pg-backup` | take a Postgres dump now, or install the cron job that keeps taking one, here or on another machine |
 | `salmon-pgvector-demo` | index a directory into pgvector with a local or stand-in embedder, then search it by similarity |
 | `salmon-openbao` | an OpenBao secret store on a machine, initialised so that only its holders can open it, with a credential per client — see [`resources/salmon-apps.md`](resources/salmon-apps.md#salmon-openbao) |
+| `salmon-llm` | a language model for chat and tool calls on a machine's processor, llama.cpp behind an OpenAI-style endpoint with a key, for agents-exe among others — see [`resources/salmon-apps.md`](resources/salmon-apps.md#salmon-llm) |
 | `salmon-init-locally` | the salmon setup of a machine (sudoers, the salmon user and group), this one or another over ssh; then, with `--follow`, a service that follows a registry, whose documents can declare files, services, containers and web sites — see [`resources/salmon-apps.md`](resources/salmon-apps.md#what-a-machine-runs-from-a-document-alone) |
 | `salmon-control-plane` | a Postgres pair or a Patroni cluster with its bouncers, application instances, load balancers and DNS, from one JSON file — see [`resources/patroni.md`](resources/patroni.md) for the Patroni one |
 | `salmon-microdns-zone` | microdns serving one delegated DNS zone on a machine's public address |

@@ -2,7 +2,9 @@
 
 {- | @llama-server@ (llama.cpp) serving an __embedding model__, so text can be
 turned into the vectors of a @vector(N)@ column ("Salmon.Builtin.Nodes.PgVector").
-Text only; the image-and-text counterpart is a different builtin.
+Text only; the image-and-text counterpart is a different builtin. The same
+server for __chat__ is @SreBox.LlmServer@ (@salmon-ops-recipes@), which uses the
+release, the model and the requests of this module.
 
 Nodes, in dependency order: 'llamaInstall' (a pinned release archive),
 'llamaModel' (a GGUF file with a pinned sha256), then the server in one of
@@ -58,6 +60,7 @@ module Salmon.Builtin.Nodes.LlamaServer (
     LlamaServer (..),
     defaultLlamaServer,
     serverArgs,
+    serverUnit,
     llamaServerDaemon,
     llamaServerSystemd,
     llamaReady,
@@ -71,6 +74,8 @@ module Salmon.Builtin.Nodes.LlamaServer (
     parseEmbedding,
     dimensionNote,
     curlConfig,
+    curlRequest,
+    splitStatus,
     curlBase,
     sha256File,
 ) where
@@ -88,7 +93,7 @@ import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
 import qualified Data.Text.Encoding.Error as TextError
 import GHC.IO.Exception (ExitCode (..))
-import System.Directory (createDirectoryIfMissing, doesFileExist, removeDirectoryRecursive, removeFile, renameFile)
+import System.Directory (createDirectoryIfMissing, doesFileExist, removeFile, removePathForcibly, renameFile)
 import System.FilePath (takeDirectory, (</>))
 import System.Process.ByteString (readCreateProcessWithExitCode)
 import System.Process.ListLike (proc)
@@ -153,9 +158,9 @@ llamaInstall rel =
                 when (Text.toLower rel.llamaArchiveSha256 /= actual) $ do
                     removeFile archive
                     ioError (userError ("llama.cpp archive has sha256 " <> Text.unpack actual <> ", expected " <> Text.unpack rel.llamaArchiveSha256))
-                _ <- run' "tar" ["xzf", archive, "-C", rel.llamaInstallDir]
+                _ <- run' "tar" ["xzf", archive, "--no-same-owner", "-C", rel.llamaInstallDir]
                 removeFile archive
-            , down = removeDirectoryRecursive (takeDirectory (llamaBinary rel))
+            , down = removePathForcibly (takeDirectory (llamaBinary rel))
             , -- borderline, kept at shutdown too (owner's answer on #442)
               dynamics = [keptAtShutdown]
             }
@@ -314,31 +319,33 @@ returned node to depend on a server that produces vectors.
 -}
 llamaServerSystemd :: Reporter Systemd.Report -> Track' (Binary "systemctl") -> LlamaServer -> Op
 llamaServerSystemd r systemctl s =
-    llamaReady s 120 `inject` Systemd.systemdService r systemctl trackConfig config
+    llamaReady s 120 `inject` Systemd.systemdService r systemctl trackConfig (serverUnit s)
   where
-    config :: Systemd.Config
-    config =
-        Systemd.Config
-            Systemd.System
-            "/etc/systemd/system"
-            ("salmon-llama-server-" <> s.lsName <> ".service")
-            (Systemd.Unit ("llama-server from Salmon (" <> s.lsName <> ")") "network-online.target")
-            ( Systemd.Service
-                Systemd.Simple
-                s.lsUser
-                s.lsUser
-                "077"
-                (Systemd.Start (llamaBinary s.lsRelease) (serverArgs s))
-                Systemd.OnFailure
-                Systemd.Process
-                (llamaInstallDir s.lsRelease)
-                Systemd.noHardening
-            )
-            (Systemd.Install "multi-user.target")
     trackConfig :: Track' Systemd.Config
     trackConfig = Track $ \_ ->
         op "llama-server-prerequisites" (deps [llamaInstall s.lsRelease, llamaModel s.lsModel]) $ \actions ->
             actions{ref = mkRef "llama-server-prerequisites" s.lsName}
+
+-- | The unit 'llamaServerSystemd' installs.
+serverUnit :: LlamaServer -> Systemd.Config
+serverUnit s =
+    Systemd.Config
+        Systemd.System
+        "/etc/systemd/system"
+        ("salmon-llama-server-" <> s.lsName <> ".service")
+        (Systemd.Unit ("llama-server from Salmon (" <> s.lsName <> ")") "network-online.target")
+        ( Systemd.Service
+            Systemd.Simple
+            s.lsUser
+            s.lsUser
+            "077"
+            (Systemd.Start (llamaBinary s.lsRelease) (serverArgs s))
+            Systemd.OnFailure
+            Systemd.Process
+            (llamaInstallDir s.lsRelease)
+            Systemd.noHardening
+        )
+        (Systemd.Install "multi-user.target")
 
 {- | Waits (up to this many seconds) for 'llamaCheck' to pass. For after
 something that starts the server and returns before it can answer.
@@ -430,19 +437,26 @@ curlBase = ["-K", "-"]
 here and not in argv, where any user could read it off @ps@.
 -}
 curlConfig :: Listen -> Text -> Maybe Text -> Maybe Text -> Text
-curlConfig listen path body key =
+curlConfig listen = curlRequest base [("unix-socket", Text.pack sock) | UnixSocket sock <- [listen]]
+  where
+    base = case listen of
+        Loopback p -> "http://127.0.0.1:" <> tshow p
+        Address h p -> "http://" <> h <> ":" <> tshow p
+        UnixSocket _ -> "http://localhost"
+
+{- | 'curlConfig' for any server: what comes before the path in its address,
+and more of @curl@'s options, by their long names.
+-}
+curlRequest :: Text -> [(Text, Text)] -> Text -> Maybe Text -> Maybe Text -> Text
+curlRequest base options path body key =
     Text.unlines . concat $
         [ ["silent", "max-time = 20", "write-out = \"\\n%{http_code}\""]
-        , ["url = " <> quote url]
-        , ["unix-socket = " <> quote (Text.pack sock) | UnixSocket sock <- [listen]]
+        , ["url = " <> quote (base <> path)]
+        , [name <> " = " <> quote value | (name, value) <- options]
         , ["header = " <> quote ("Authorization: Bearer " <> k) | Just k <- [key]]
         , concat [["header = \"Content-Type: application/json\"", "data = " <> quote b] | Just b <- [body]]
         ]
   where
-    url = case listen of
-        Loopback p -> "http://127.0.0.1:" <> tshow p <> path
-        Address h p -> "http://" <> h <> ":" <> tshow p <> path
-        UnixSocket _ -> "http://localhost" <> path
     quote t = "\"" <> Text.replace "\"" "\\\"" (Text.replace "\\" "\\\\" t) <> "\""
 
 -- | The HTTP status from what @curl@ wrote: the body, a newline, the code.
