@@ -28,6 +28,8 @@ library
                    , SreBox.DNSRegistration
                    , SreBox.DnsFanout
                    , SreBox.MicroDNS
+                   , SreBox.MailSending
+                   , SreBox.MailSending.Dns
                    , SreBox.MicroDNSZone
                    , SreBox.PostgresInit
                    , SreBox.Postgrest
@@ -309,6 +311,7 @@ test-suite salmon-ops-recipes-test
                     , Test.WireGuardServerSpec
                     , Test.WireGuardMeshSpec
                     , Test.DnsFanoutSpec
+                    , Test.MailSendingSpec
                     , Test.MicroDNSZoneSpec
                     , Test.ThrowawayVmsSpec
                     , Test.WireGuardMeshVmsSpec

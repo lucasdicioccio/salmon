@@ -17,9 +17,10 @@ module MicrodnsZone (
     program,
 ) where
 
+import qualified Data.Aeson as Aeson
 import Data.Text (Text)
 import qualified Data.Text as Text
-import Options.Applicative (auto, command, fullDesc, header, help, helper, info, long, many, metavar, option, progDesc, showDefault, strOption, subparser, switch, value, (<**>))
+import Options.Applicative (auto, command, fullDesc, header, help, helper, info, long, many, metavar, option, optional, progDesc, showDefault, strOption, subparser, switch, value, (<**>))
 import Options.Generic (ParseRecord (..))
 
 import qualified Salmon.Builtin.CommandLine as CLI
@@ -38,7 +39,8 @@ main = do
     cmd <- CLI.parseCommandLine (info parseRecord desc)
     CLI.execCommandOrSeed reportPrint configure program cmd
 
-newtype Seed = SeedZone ZoneSpec
+-- | The zone, and a file with more records for it (what @salmon-mail-sending records --json@ prints).
+data Seed = SeedZone ZoneSpec (Maybe FilePath)
     deriving (Eq, Show)
 
 instance ParseRecord Seed where
@@ -46,23 +48,29 @@ instance ParseRecord Seed where
       where
         combo = subparser $ command "zone" (info zone (progDesc "one zone, answered on one address"))
         zone =
-            fmap SeedZone $
-                ZoneSpec
-                    <$> strOption (long "domain" <> metavar "NAME" <> help "the delegated zone")
-                    <*> strOption (long "nameserver" <> metavar "NAME" <> help "the name the parent zone delegates it to")
-                    <*> strOption (long "address" <> metavar "IPV4" <> help "the machine's public address: served on, and what every name of the zone resolves to")
-                    <*> strOption (long "microdns-bin" <> metavar "PATH" <> help "a microdns binary on the machine")
-                    <*> option auto (long "api-port" <> metavar "PORT" <> help "the registration API's port, on 127.0.0.1" <> value 65432 <> showDefault)
-                    <*> strOption (long "state-dir" <> metavar "DIR" <> help "where the API's secret and certificate are made" <> value "/var/lib/salmon-microdns" <> showDefault)
-                    <*> switch (long "ufw" <> help "allow port 53 on the address in ufw (never enables ufw)")
-                    <*> fmap named (many (strOption (long "name" <> metavar "NAME" <> help "another name under the zone with the same address, *.NAME allowed (repeatable)")))
+            SeedZone
+                <$> ( ZoneSpec
+                        <$> strOption (long "domain" <> metavar "NAME" <> help "the delegated zone")
+                        <*> strOption (long "nameserver" <> metavar "NAME" <> help "the name the parent zone delegates it to")
+                        <*> strOption (long "address" <> metavar "IPV4" <> help "the machine's public address: served on, and what every name of the zone resolves to")
+                        <*> strOption (long "microdns-bin" <> metavar "PATH" <> help "a microdns binary on the machine")
+                        <*> option auto (long "api-port" <> metavar "PORT" <> help "the registration API's port, on 127.0.0.1" <> value 65432 <> showDefault)
+                        <*> strOption (long "state-dir" <> metavar "DIR" <> help "where the API's secret and certificate are made" <> value "/var/lib/salmon-microdns" <> showDefault)
+                        <*> switch (long "ufw" <> help "allow port 53 on the address in ufw (never enables ufw)")
+                        <*> fmap named (many (strOption (long "name" <> metavar "NAME" <> help "another name under the zone with the same address, *.NAME allowed (repeatable)")))
+                        <*> pure Nothing
+                    )
+                <*> optional (strOption (long "records" <> metavar "PATH" <> help "TXT and CNAME records of the zone, a JSON list of {name, type, value}: what salmon-mail-sending records --json prints"))
         named [] = Nothing
         named ns = Just ns
 
 configure :: Configure IO Seed ZoneSpec
-configure = Configure $ \(SeedZone s) -> case problems s of
-    [] -> pure s
-    ps -> fail (Text.unpack (Text.intercalate "; " (ps :: [Text])))
+configure = Configure $ \(SeedZone given file) -> do
+    records <- traverse (\path -> either (\why -> fail (path <> ": " <> why)) pure =<< Aeson.eitherDecodeFileStrict path) file
+    let s = given{zone_records = records}
+    case problems s of
+        [] -> pure s
+        ps -> fail (Text.unpack (Text.intercalate "; " (ps :: [Text])))
 
 program :: Track' ZoneSpec
 program = Track (zoneOp reportPrint)

@@ -9,6 +9,10 @@ with a public address: run __on that machine__, as root.
 * The zone is an SOA, an NS, and an @A@ for the apex and for every name below
   it ('renderZone'). microdns has no recursion: for a name outside the zone it
   answers with no records.
+* 'zone_records' adds TXT and CNAME records, such as those of mail sending
+  ("SreBox.MailSending.Dns"). The zone file is exactly its declaration: a
+  record left out of the next one is gone. A change restarts microdns, which
+  answers nobody for a moment.
 * Other records (a DNS-01 challenge's TXT) are added through microdns's API,
   which listens on 127.0.0.1 only and wants an HMAC under the secret in
   'secretPath'. They are in memory: a restart loses them.
@@ -24,6 +28,7 @@ module SreBox.MicroDNSZone (
     ZoneSpec (..),
     problems,
     renderZone,
+    stillAnswered,
     secretPath,
     certificatePath,
     Report (..),
@@ -40,7 +45,7 @@ import Control.Exception (throwIO)
 import Control.Monad (unless)
 import Data.Aeson (FromJSON (..), ToJSON (..), defaultOptions, genericParseJSON, genericToJSON, omitNothingFields)
 import qualified Data.Char as Char
-import Data.List (inits)
+import Data.List (inits, nub, tails)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
@@ -56,6 +61,7 @@ import Salmon.Builtin.Extension
 import qualified Salmon.Builtin.Nodes.Certificates as Certs
 import qualified Salmon.Builtin.Nodes.Debian.OS as Debian
 import Salmon.Builtin.Nodes.Debian.Package (packagesKept)
+import Salmon.Builtin.Nodes.DnsAnswers (DnsRecord (..), RecordKind (..), normalizeName, recordProblems, version)
 import qualified Salmon.Builtin.Nodes.Filesystem as FS
 import qualified Salmon.Builtin.Nodes.Readiness as Readiness
 import qualified Salmon.Builtin.Nodes.Systemd as Systemd
@@ -98,13 +104,17 @@ data ZoneSpec
     -- first label @*@ allowed. A name of its own ends the zone's wildcard
     -- there: once @www.a.lab.example.org@ exists so does
     -- @a.lab.example.org@, and other names under it want @*.a.lab.example.org@.
+    , zone_records :: Maybe [DnsRecord]
+    -- ^ TXT and CNAME records, each at 'zone_domain' or under it. The host
+    -- names they would take out of the wildcard keep the machine's address
+    -- ('stillAnswered').
     }
     deriving (Eq, Show, Generic)
 
 instance FromJSON ZoneSpec where
     parseJSON = genericParseJSON defaultOptions{omitNothingFields = True}
 
--- | No @zone_names@ key when there are none, as before the field.
+-- | No @zone_names@ nor @zone_records@ key when there are none, as before the fields.
 instance ToJSON ZoneSpec where
     toJSON = genericToJSON defaultOptions{omitNothingFields = True}
 
@@ -117,11 +127,21 @@ problems s =
         <> ["the API port " <> tshow s.zone_api_port <> " is not between 1 and 65535, or is 53" | s.zone_api_port < 1 || s.zone_api_port > 65535 || s.zone_api_port == 53]
         <> [quoted n <> " is not a name under " <> s.zone_domain | n <- names, not (inside n)]
         <> [quoted n <> " is there twice" | (n, before) <- zip names (inits names), n `elem` before]
+        <> concatMap recordProblems records
+        <> [quoted r.record_name <> " is not a name in " <> s.zone_domain | r <- records, not (at r `elem` [apex] || ("." <> apex) `Text.isSuffixOf` at r)]
+        <> ["the zone's own name cannot be a CNAME" | r <- records, r.record_kind == CNAME, at r == apex]
+        <> [quoted (at r) <> " is a CNAME and has another record too" | (n, r) <- zip [0 :: Int ..] records, r.record_kind == CNAME, at r `elem` (map Text.toLower names <> [at o | (k, o) <- zip [0 ..] records, k /= n])]
+        <> ["the record " <> quoted (at r) <> " is there twice" | (r, before) <- zip records (inits records), r.record_kind == TXT, (at r, r.record_value) `elem` [(at o, o.record_value) | o <- before]]
+        <> [quoted (at r) <> " has two texts with " <> v <> ", and may have one" | (r, before) <- zip records (inits records), r.record_kind == TXT, Just v <- [version r.record_value], or [at o == at r && version o.record_value == Just v && o.record_value /= r.record_value | o <- before]]
         <> ["the microdns binary's path must be absolute" | not (isAbsolute s.zone_microdns_bin)]
         <> ["the state directory's path must be absolute" | not (isAbsolute s.zone_state_dir)]
   where
     quoted t = "\"" <> t <> "\""
     names = map undotted (maybe [] id s.zone_names)
+    records = maybe [] id s.zone_records
+    apex = normalizeName s.zone_domain
+    at :: DnsRecord -> Text
+    at r = normalizeName r.record_name
     inside n =
         ("." <> undotted s.zone_domain) `Text.isSuffixOf` n
             && domainName (maybe n id (Text.stripPrefix "*." n))
@@ -152,7 +172,8 @@ tshow = Text.pack . show
 
 {- | The zone file. microdns gives every record a TTL of 300 seconds and the
 SOA serial 1. A name that has a record of its own (a challenge's TXT) is no
-longer answered by the wildcard, as RFC 4592 says.
+longer answered by the wildcard, as RFC 4592 says; for those of 'zone_records'
+'stillAnswered' makes up for it.
 -}
 renderZone :: ZoneSpec -> Text
 renderZone s =
@@ -163,9 +184,34 @@ renderZone s =
         , "A *." <> apex <> " " <> s.zone_address
         ]
             <> ["A " <> fqdn n <> " " <> s.zone_address | n <- maybe [] id s.zone_names]
+            <> ["A " <> n <> ". " <> s.zone_address | n <- stillAnswered s]
+            <> map record (maybe [] id s.zone_records)
   where
+    record :: DnsRecord -> Text
+    record r = case r.record_kind of
+        TXT -> "TXT " <> normalizeName r.record_name <> ". \"" <> Text.concatMap escaped r.record_value <> "\""
+        CNAME -> "CNAME " <> normalizeName r.record_name <> ". " <> normalizeName r.record_value <> "."
+    escaped c = if c `elem` ("\"\\" :: String) then Text.pack ['\\', c] else Text.singleton c
     apex = fqdn s.zone_domain
     ns = fqdn s.zone_nameserver
+
+{- | The names that need an address of their own because of 'zone_records'. A TXT
+at @_dmarc.app.lab.example.org@ makes @app.lab.example.org@ exist, and the
+zone's wildcard then answers neither for it nor for names under it: a web site
+there would be gone. Names with an underscore are nobody's address.
+-}
+stillAnswered :: ZoneSpec -> [Text]
+stillAnswered s = filter (`notElem` named) (nub (concatMap names (maybe [] id s.zone_records)))
+  where
+    apex = normalizeName s.zone_domain
+    named = map normalizeName (maybe [] id s.zone_names)
+    aliases = [normalizeName r.record_name | r <- maybe [] id s.zone_records, r.record_kind == CNAME]
+    names :: DnsRecord -> [Text]
+    names r = concat [[n | n `notElem` aliases] <> ["*." <> n] | n <- owner : above owner, inner n, not (Text.any (== '_') n)]
+      where
+        owner = normalizeName r.record_name
+    inner n = ("." <> apex) `Text.isSuffixOf` n
+    above n = [Text.intercalate "." ls | ls <- drop 1 (tails (Text.splitOn "." n)), not (null ls)]
 
 -------------------------------------------------------------------------------
 
