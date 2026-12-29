@@ -11,6 +11,7 @@ import Data.Text (Text)
 import qualified Data.Text as Text
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertEqual, testCase)
+import Test.Tasty.QuickCheck (counterexample, elements, forAll, testProperty)
 
 import Salmon.Builtin.Extension
 import qualified Salmon.Builtin.Nodes.Systemd as Systemd
@@ -18,9 +19,11 @@ import qualified Salmon.Builtin.Nodes.Ufw as Ufw
 import Salmon.Op.Actions (Act (..))
 import qualified Salmon.Op.Dag as Dag
 import Salmon.Op.Ref (mkRef)
+import Salmon.Op.Track (Track (..))
 import Salmon.Reporter (silent)
-import SreBox.MicroDNS (MicroDNSSetup (..), defaultUnitOptions, unitConfig)
+import SreBox.MicroDNS (MicroDNSSetup (..), UnitOptions (..), defaultUnitOptions, systemdMicroDNSWith, unitConfig, zoneFilePath)
 import SreBox.MicroDNSZone
+import Test.ServiceOrder (Watching (..), secondPassRestartsNothing)
 
 spec :: ZoneSpec
 spec =
@@ -102,6 +105,21 @@ tests =
                 , "WantedBy=multi-user.target"
                 ]
                 (unitLines defaultUnitOptions)
+        , testProperty "microdns's unit file is written after what it watches, whatever the options, and a second identical apply restarts nothing" $
+            forAll ((,,) <$> elements [False, True] <*> elements [False, True] <*> elements [False, True]) $ \(zoned, before, fresh) ->
+                let opts =
+                        defaultUnitOptions
+                            { unit_watch_zone = zoned
+                            , unit_prerequisites = if before then Just (Track (const (op "prerequisites" nodeps id))) else Nothing
+                            , unit_fresh = fresh
+                            }
+                    copied src p = (p, mkRef "file-copy" (src :: FilePath, p :: FilePath))
+                    dir = "/opt/rundir/microdns/"
+                    watched =
+                        [copied "pem" (dir <> "cert.pem"), copied "key" (dir <> "cert.key"), copied "secret" (dir <> "microdns.secret")]
+                            <> [(zoneFilePath, mkRef "file-contents" zoneFilePath) | zoned]
+                            <> [copied "bin" (dir <> "bin/microdns") | fresh]
+                 in counterexample (show (zoned, before, fresh)) (secondPassRestartsNothing (Watching (unitConfig opts setup) watched) (systemdMicroDNSWith silent opts setup))
         , testCase "the zone's unit: DNS on the address only, the API on loopback, hardened" $ do
             let ls = unitLines (unitOptions spec)
                 exec = Text.unwords [l | l <- ls, "ExecStart=" `Text.isPrefixOf` l]

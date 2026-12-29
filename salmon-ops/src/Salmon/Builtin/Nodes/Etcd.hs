@@ -481,7 +481,8 @@ data MemberOptions
     {- ^ whether the service node is
     'Systemd.systemdServiceWatchingFresh' (its check also asks whether the
     unit file is newer than the unit's start) rather than
-    'Systemd.systemdServiceWatching'. Needed where a distribution's package
+    'Systemd.systemdServiceWatchingAfter'. Either way the unit file is written
+    after the config file whose digest it has. Needed where a distribution's package
     starts its own @etcd.service@ at installation (Debian's and Ubuntu's
     @etcd-server@ do, on @localhost@, from @\/usr\/lib\/systemd\/system@):
     the unit written in @\/etc\/systemd\/system@ then neither changes the
@@ -534,7 +535,7 @@ etcdMemberWith opts phase r systemctl etcdBin etcdctlBin cfg =
 
     serviceNode
         | opts.mo_fresh_unit = Systemd.systemdServiceWatchingFresh Systemd.PlainDigest
-        | otherwise = Systemd.systemdServiceWatching
+        | otherwise = Systemd.systemdServiceWatchingAfter Systemd.PlainDigest
 
     prereqs :: Op
     prereqs =

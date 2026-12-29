@@ -46,6 +46,7 @@ import Salmon.Builtin.Extension
 import Salmon.Builtin.Nodes.Binary (Binary, justInstall)
 import qualified Salmon.Builtin.Nodes.Filesystem as FS
 import qualified Salmon.Builtin.Nodes.Systemd as Systemd
+import Salmon.Op.OpGraph (inject)
 import Salmon.Op.Ref (mkRef)
 import Salmon.Op.Track
 import Salmon.Reporter
@@ -359,7 +360,17 @@ written: the node throws every objection instead, since a file HAProxy
 refuses is a router that stays down at its next restart.
 -}
 configFiles :: HaproxyConfig -> Op
-configFiles cfg = case validate cfg of
+configFiles = configFilesAfter []
+
+{- | 'configFiles', the file written only after the given nodes. 'setupUnit'
+passes HAProxy's install: Debian's package ships @\/etc\/haproxy\/haproxy.cfg@ as
+a conffile, so an install over one that salmon already wrote stops at dpkg's
+prompt, which reads the detached stdin and fails (PgBouncer's did the same, see
+'Salmon.Builtin.Nodes.PgBouncer.configFilesAfter'). The shared directory is not
+ordered: making it before the package does is harmless.
+-}
+configFilesAfter :: [Op] -> HaproxyConfig -> Op
+configFilesAfter before cfg = case validate cfg of
     [] -> op "haproxy-config" (deps [cfgFile]) id
     problems ->
         op "haproxy-config" nodeps $ \actions ->
@@ -370,7 +381,7 @@ configFiles cfg = case validate cfg of
                 , up = throwIO (InvalidConfig problems)
                 }
   where
-    cfgFile = FS.filecontentsInSharedDir $ FS.FileContents (configPath cfg) (renderConfig cfg)
+    cfgFile = foldl inject (FS.filecontentsInSharedDir $ FS.FileContents (configPath cfg) (renderConfig cfg)) before
 
 {- | Installs haproxy, renders its config, and runs it as a systemd service.
 
@@ -400,7 +411,7 @@ setupUnit unitCfg r systemctl haproxyBin cfg =
     Systemd.systemdServiceWatchingFresh Systemd.PlainDigest [configPath cfg] r systemctl trackConfig unitCfg
   where
     trackConfig :: Track' Systemd.Config
-    trackConfig = Track $ \_ -> op "haproxy-setup" (deps [configFiles cfg, justInstall haproxyBin]) id
+    trackConfig = Track $ \_ -> op "haproxy-setup" (deps [configFilesAfter [justInstall haproxyBin] cfg, justInstall haproxyBin]) id
 
 -- | The unit 'setup' writes (@haproxy.service@), unhardened ('Systemd.noHardening').
 systemdConfig :: HaproxyConfig -> Systemd.Config

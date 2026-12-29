@@ -19,7 +19,7 @@ what they rendered before this module existed. What this one adds:
   60s default.
 * __A restart when a certificate or key changes__: the unit is salmon's own
   and watches the config files and every certificate and key through
-  'Systemd.systemdServiceWatchingKeyed', so a renewed certificate is served
+  'Systemd.systemdServiceWatchingAfter', so a renewed certificate is served
   (the defect 'SreBox.MicroDNS' and @KitchenSinkMultiSites@ both shipped:
   renewed on disk, old one served). Keyed, because the key file must not
   have a plain digest in a world-readable unit file. It is a __restart__,
@@ -767,6 +767,10 @@ The 'Track'' is the caller's: what must exist before the unit starts,
 typically the node that obtains the certificate (an ACME order) and the
 WireGuard interface the upstreams are on. A certificate missing at the first
 start fails the unit's start, and so the node.
+
+The unit file stands on all of these ('Systemd.systemdServiceWatchingAfter'): a
+renewed certificate or a new route is served after the pass that brought it, and
+a second identical pass restarts nothing.
 -}
 setup ::
     Reporter Systemd.Report ->
@@ -775,12 +779,12 @@ setup ::
     Track' EdgeConfig ->
     EdgeConfig ->
     Op
-setup = setupWatching Systemd.systemdServiceWatchingKeyed
+setup = setupWatching (Systemd.systemdServiceWatchingAfter Systemd.KeyedDigest)
 
-{- | 'setup' with 'Systemd.systemdServiceWatchingFresh': the certificate and
-the files are written before their digest is taken, so a renewed certificate or
-a new route is served after the pass that brought it, and a second pass
-restarts nothing.
+{- | 'setup' with 'Systemd.systemdServiceWatchingFresh', whose check also asks
+whether the unit file is newer than the start of the unit: for a machine where
+something else starts or reloads it, a package's own @nginx.service@ for one.
+Needs systemd 248 or later.
 -}
 setupFresh ::
     Reporter Systemd.Report ->

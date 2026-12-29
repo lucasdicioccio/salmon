@@ -20,17 +20,21 @@ import System.Directory (doesFileExist)
 import System.FilePath ((</>))
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertEqual, testCase)
+import Test.Tasty.QuickCheck (counterexample, elements, forAll, testProperty)
 
 import Salmon.Builtin.Extension
 import qualified Salmon.Builtin.Nodes.Binary as Binary
+import qualified Salmon.Builtin.Nodes.Filesystem as FS
 import qualified Salmon.Builtin.Nodes.Nginx as Nginx
 import qualified Salmon.Builtin.Nodes.Nginx.Edge as Edge
 import qualified Salmon.Builtin.Nodes.Systemd as Systemd
 import Salmon.Op.Actions (Act (..))
 import qualified Salmon.Op.Dag as Dag
+import Salmon.Op.Ref (mkRef)
 import Salmon.Op.Track (Track (..))
 import Salmon.Reporter (silent)
 import Test.Harness (runUp, withTempDir)
+import Test.ServiceOrder (Watching (..), secondPassRestartsNothing)
 import Test.SystemdSpec (authoredServiceNotes)
 
 tests :: TestTree
@@ -39,6 +43,16 @@ tests =
         "Salmon.Builtin.Nodes.Nginx.Edge"
         [ testCase "run down disables nginx.service: its service node carries one note, the default down of an authored service (feature 1760ba6f)" $
             assertEqual "" [["run down disables nginx.service (systemctl disable --now), so /etc/systemd/system/multi-user.target.wants/nginx.service does not dangle"]] (authoredServiceNotes (Edge.setup silent (Track (const (op "prereqs" nodeps id))) (Track (const (op "prereqs" nodeps id))) (Track (const (op "prereqs" nodeps id))) cfg))
+        , testProperty "the unit file is written after the files and certificates it watches, and a second identical apply restarts nothing" $
+            forAll ((,) <$> elements [False, True] <*> elements [[], [blog], [blog, wiki{Edge.route_tls = Just (Edge.EdgeTls "/etc/edge/tls/wiki.pem" "/etc/edge/tls/wiki.key")}]]) $ \(fresh, routes) ->
+                let c = cfg{Edge.edge_routes = routes}
+                    own = [Edge.mainPath c, Edge.routeTablePath c]
+                    -- the certificates are the caller's, written by what it passes
+                    theirs = Track (\c' -> op "certificates" (deps [FS.filecontents (FS.FileContents p ("" :: Text)) | p <- Edge.watchedFiles c', p `notElem` own]) id)
+                 in counterexample (show (fresh, length routes)) $
+                        secondPassRestartsNothing
+                            (Watching (Edge.systemdConfig c) [(p, mkRef "file-contents" p) | p <- Edge.watchedFiles c])
+                            ((if fresh then Edge.setupFresh else Edge.setup) silent ignoreTrack ignoreTrack theirs c)
         , testCase "the main file" $
             assertEqual "" goldenMain (Edge.renderMain cfg)
         , testCase "the route table: redirect, default 404, one server per route with websocket headers" $

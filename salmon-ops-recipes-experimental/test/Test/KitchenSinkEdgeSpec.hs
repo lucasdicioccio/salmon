@@ -24,20 +24,24 @@ import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertEqual, testCase)
+import Test.Tasty.QuickCheck (elements, forAll, testProperty)
 
 import qualified Salmon.Actions.UpDown as UpDown
 import Salmon.Builtin.Extension
 import qualified Salmon.Builtin.Nodes.Binary as Binary
+import qualified Salmon.Builtin.Nodes.Filesystem as FS
 import qualified Salmon.Builtin.Nodes.Nginx as Nginx
 import qualified Salmon.Builtin.Nodes.Nginx.Edge as NginxEdge
 import qualified Salmon.Builtin.Nodes.Systemd as Systemd
 import Salmon.Op.Actions (Act (..))
 import qualified Salmon.Op.Dag as Dag
+import Salmon.Op.Ref (mkRef)
 import Salmon.Op.Track (Track (..))
 import Salmon.Reporter (silent)
 
 import KitchenSink.Engine.MultiSiteConfig (MultiSiteConfig)
 import qualified SreBox.KitchenSinkEdge as Ks
+import Test.ServiceOrder (Watching (..), secondPassRestartsNothing)
 
 tests :: TestTree
 tests =
@@ -166,6 +170,13 @@ tests =
             assertBool "no keyed watch key node" ("systemd-unit-watch-key" `elem` shorthands)
             assertBool "the edge config node is missing" ("ks-edge-config" `elem` shorthands)
             assertBool "the key's bytes are in public text" (not (Text.pack sentinel `Text.isInfixOf` public))
+        , testProperty "the unit file is written after the config and certificates it watches, and a second identical apply restarts nothing" $
+            forAll (elements [filesCfg, acmeCfg, acmeCfg{Ks.ks_edge_routes = [blog{NginxEdge.route_tls = Just tls}, wiki]}]) $ \c ->
+                -- the certificates are the caller's, written by what it passes
+                let theirs = Track (\c' -> op "certificates" (deps [FS.filecontents (FS.FileContents p ("" :: Text)) | p <- Ks.watchedFiles c', p /= Ks.configPath c']) id)
+                 in secondPassRestartsNothing
+                        (Watching (Ks.systemdConfig c) [(p, mkRef "file-contents" p) | p <- Ks.watchedFiles c])
+                        (Ks.setup silent ignoreTrack theirs c)
         , testCase "run down disables the edge's unit: its service node carries one note, the default down of an authored service (feature 1760ba6f)" $ do
             let node = Ks.setup silent fakeBin (Track $ const noop') filesCfg
                 acts = Map.elems (Dag.dagNodes (Dag.foldDag Dag.sameRepresentative (evalDeps node)))

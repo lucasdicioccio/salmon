@@ -15,7 +15,7 @@ import System.Process (CmdSpec (..), CreateProcess (..), proc)
 import qualified Data.Text as Text
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
-import Test.Tasty.QuickCheck (choose, counterexample, forAll, testProperty, (==>))
+import Test.Tasty.QuickCheck (choose, counterexample, elements, forAll, testProperty, (==>))
 
 import Salmon.Actions.UpDown (CheckResult (..))
 import Salmon.Builtin.Nodes.Etcd
@@ -24,8 +24,10 @@ import Salmon.Builtin.Extension (Extension (..), Op, evalDeps, ignoreTrack)
 import qualified Data.Map.Strict as Map
 import Salmon.Op.Actions (Act (..))
 import qualified Salmon.Op.Dag as Dag
+import Salmon.Op.Ref (mkRef)
 
 import Salmon.Reporter (silent)
+import Test.ServiceOrder (Watching (..), secondPassRestartsNothing)
 import Test.SystemdSpec (authoredServiceNotes)
 
 tests :: TestTree
@@ -85,6 +87,12 @@ tests =
             assertEqual "" (Right AlreadyListed) (joinDecision self [(head others, Just (fmap listedOf members))])
         , testCase "join: skips unreachable members and uses one that answers" $
             assertEqual "" (Right (AddVia (others !! 1))) (joinDecision self [(head others, Nothing), (others !! 1, Just (fmap listedOf others))])
+        , testProperty "the unit file is written after the config it watches, in both phases, and a second identical apply restarts nothing" $
+            forAll ((,,) <$> elements [Seed, Join] <*> elements [False, True] <*> choose (0, 2)) $ \(phase, fresh, i) ->
+                let c = cfg{etcd_self = members !! i}
+                    member = etcdMemberWith defaultMemberOptions{mo_fresh_unit = fresh} phase silent ignoreTrack ignoreTrack ignoreTrack c
+                 in counterexample (show (phase, fresh, i)) $
+                        secondPassRestartsNothing (Watching (unitConfig c) [(etcd_config_file c, mkRef "file-contents" (etcd_config_file c))]) member
         , rollingTests
         , lockTests
         ]
