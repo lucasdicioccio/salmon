@@ -40,64 +40,15 @@ module Report.Dns (
     judgeRecord,
 ) where
 
-import Data.Char (isAlpha, isDigit, toUpper)
+import Data.Char (isAlpha, toUpper)
 import Data.List (nub, sort, (\\))
-import Data.Maybe (mapMaybe)
 import Data.Text (Text)
 import qualified Data.Text as Text
 
+import Salmon.Builtin.Nodes.DnsAnswers (DigAnswer (..), DigRecord (..), normalizeName, parseDig)
+
 -------------------------------------------------------------------------------
 -- dig output
-
--- | One resource record line; the owner is normalised, the data is as printed.
-data DigRecord = DigRecord
-    { recOwner :: Text
-    , recType :: Text
-    , recData :: Text
-    }
-    deriving (Eq, Show)
-
-{- | What a @dig +noall +comments +answer [+authority]@ printed. 'digStatus'
-is 'Nothing' when there was no header at all, i.e. nothing answered.
--}
-data DigAnswer = DigAnswer
-    { digStatus :: Maybe Text
-    , digAuthoritative :: Bool
-    -- ^ the @aa@ flag: the server answers for a zone it holds
-    , digRecords :: [DigRecord]
-    }
-    deriving (Eq, Show)
-
--- | A DNS name for comparison: lower-case, no trailing dot.
-normalizeName :: Text -> Text
-normalizeName = Text.dropWhileEnd (== '.') . Text.toLower . Text.strip
-
-parseDig :: Text -> DigAnswer
-parseDig out =
-    DigAnswer
-        { digStatus = case mapMaybe status ls of
-            (s : _) -> Just s
-            [] -> Nothing
-        , digAuthoritative = any hasAa ls
-        , digRecords = mapMaybe record ls
-        }
-  where
-    ls = fmap Text.strip (Text.lines out)
-    status l
-        | ";; ->>HEADER<<-" `Text.isPrefixOf` l
-        , (_, rest) <- Text.breakOn "status: " l
-        , not (Text.null rest) =
-            Just (Text.takeWhile (/= ',') (Text.drop 8 rest))
-        | otherwise = Nothing
-    hasAa l = case Text.stripPrefix ";; flags:" l of
-        Just rest -> "aa" `elem` Text.words (Text.takeWhile (/= ';') rest)
-        Nothing -> False
-    record l
-        | ";" `Text.isPrefixOf` l = Nothing
-        | (owner : ttl : "IN" : ty : rest@(_ : _)) <- Text.words l
-        , Text.all isDigit ttl =
-            Just (DigRecord (normalizeName owner) (Text.toUpper ty) (Text.unwords rest))
-        | otherwise = Nothing
 
 -- | The names on the lines of a @dig +short NS@, normalised.
 parseDigNames :: Text -> [Text]

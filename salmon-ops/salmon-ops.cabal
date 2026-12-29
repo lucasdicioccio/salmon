@@ -134,6 +134,7 @@ library
                    , Salmon.Builtin.Nodes.User.Identity
                    , Salmon.Builtin.Nodes.Keys
                    , Salmon.Builtin.Nodes.Deferred
+                   , Salmon.Builtin.Nodes.DnsAnswers
                    , Salmon.Builtin.Nodes.Arm64Emulation
                    , Salmon.Builtin.Nodes.Bootstrap
                    , Salmon.Builtin.Nodes.Bwrap
@@ -159,6 +160,7 @@ library
                    , Salmon.Builtin.Nodes.Patroni.PreferredLeader
                    , Salmon.Builtin.Nodes.Patroni.RollingMaintenance
                    , Salmon.Builtin.Nodes.PgBackRest
+                   , Salmon.Builtin.Nodes.Postfix
                    , Salmon.Builtin.Nodes.Postgres
                    , Salmon.Builtin.Nodes.Postgres.Logical
                    , Salmon.Builtin.Nodes.Postgres.MultiHost
