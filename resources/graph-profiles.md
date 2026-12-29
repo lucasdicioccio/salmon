@@ -498,6 +498,104 @@ What the numbers say, and what they do not:
   choice) was not re-measured.
 - **Not measured:** the 1 000 000-node run; a quiet machine.
 
+## A compact fold, tried and not kept
+
+The PureScript study (`specs/purescript-purust-round-two.md`) folded these graphs in a fraction of
+`foldDag`'s memory, with numbered nodes, flat integer arrays and an explicit stack, and inferred that
+the same layout would shrink the Haskell fold. Tried on 2026-12-29: **it does on 100 000 nodes, it
+changes nothing one can notice on a recipe's graph, and `foldDag` is unchanged.**
+
+**The rule, written before measuring.** A rewritten fold lands only if a whole `run up` on
+realistic graphs (the recipes' own, and up to 3 000 real files) loses 10 % of its peak memory or 5 %
+of its time, beyond the spread, and nothing gets more than 5 % worse. A small change inside today's fold, with no new data structure, lands
+if three of the seven shapes lose 20 % of either at 100 000 nodes and nothing gets more than 5 % worse.
+
+**What was tried.** All give today's `Dag`; each was compared with today's fold (nodes, order, both
+edge maps, conflicts) on the seven shapes, colliding `Ref`s, files and eight recipes, 21 graphs, all equal.
+
+- *trim*: today's fold, one copy kept of each `Ref`, and a `Set` beside an edge list only from nine edges on.
+- *one map*: today's walk over one map of cells instead of four maps.
+- *compact*: the study's layout: a hash table from `Ref` to number (the `Ref`s compared on equal
+  hashes), edges as a flat log sorted by counting, an explicit stack, today's `Dag` built at the end.
+- *compact, expansion dropped*: the same without the second walk that settles contested `Ref`s. **A
+  bound, not a candidate**: it gives wrong representatives on a contested `Ref`.
+
+**How.** An Intel Xeon E5-1410 v2, one container (4 CPUs, 16 GB, no swap), GHC 9.10.3, `-O1`, default RTS
+options, one capability, one binary holding every fold, one process per measurement, taking turns; load
+average about 1, which is the measurement (the machine also serves a few small websites). Medians,
+with the lowest and highest where it matters; memory is the peak resident set in MiB. "Today" is a copy of
+`foldDag` built beside the others (`library` in the rows is the real one: the same within the spread). Every row is in
+`resources/graph-profiles/compact-fold.tsv`, and the live memory and repeated folds in `compact-fold-split.tsv`.
+
+### Whole passes on realistic graphs
+
+Expansion, fold and sequential walk, 15 runs each. The eight recipes tried (ClickHouse, GCP, Cloud
+Run, Patroni, the qemu pair, ..., with the values of the apps' tests) have 7 to 80 nodes; `all` is the eight under one root. Their nodes
+were replaced by one run of `/bin/true` each, the cheapest command there is, and `spawn` is the same
+over `random8x3`. `files` is real `filecontents` nodes and their directories, on a memory file system.
+
+| graph | nodes | the fold's share | today | trim | one map | compact |
+|---|---|---|---|---|---|---|
+| clickhouse | 58 | 5 % | 43 ms, 18.3 | 43 ms, 18.2 | 44 ms, 18.2 | 43 ms, 18.2 |
+| patroni plan | 80 | 7 % | 63 ms, 31.8 | 66 ms, 31.8 | 66 ms, 31.6 | 66 ms, 31.5 |
+| all | 304 | 8 % | 288 ms (243-364), 41.5 | 320 ms, 41.5 | 270 ms, 41.5 | 272 ms (229-326), 40.9 |
+| spawn | 297 | 7 % | 289 ms (234-394), 23.5 | 269 ms, 23.3 | 263 ms, 22.2 | 275 ms (200-327), 22.0 |
+| files | 331 | 37 % | 33 ms (27-39), 20.3 | 32 ms, 20.4 | 30 ms, 20.3 | 29 ms (26-61), 20.3 |
+| files | 3 301 | 36 % | 277 ms (268-583), 42.2 | 282 ms, 41.6 | 259 ms (253-361), 43.6 | 242 ms (235-436), 41.7 |
+
+- **"The fold" includes the expansion**, which it forces as it goes. Folding an expansion that is already
+  there takes 0.3 of 1.8 ms on `clickhouse`, 0.4 of 4.3 on the Patroni plan, 2.0 of 16 on `all`: most of the
+  share is the recipes' own code building their nodes, which no layout of the fold touches.
+- **On the recipes' graphs the gain is under 1 ms for one recipe and about 5 ms for all eight together,
+  inside the spread, and at most 0.6 MiB.** A node that does real work costs more than `/bin/true`, so
+  the share is smaller in practice (not measured).
+- **The one realistic case that reaches the 5 % is 3 300 file nodes at about 50 µs each**: 35 ms of 277
+  for the compact fold, 18 ms for one map, no memory. No recipe here is near that size.
+
+### The fold alone, large synthetic graphs
+
+Expansion and fold, 5 runs each (3 at 1 000 000).
+
+| shape | nodes | today | trim | one map | compact | compact, expansion dropped |
+|---|---|---|---|---|---|---|
+| chain | 100 000 | 2.09 s, 234 | 2.31 s, 206 | 1.04 s, 148 | 0.77 s, 158 | 0.61 s, 109 |
+| fan | 100 000 | 2.73 s, 231 | 2.69 s, 224 | 1.75 s, 178 | 0.79 s, 157 | 0.81 s, 193 |
+| tree2 | 100 000 | 2.19 s, 206 | 2.00 s, 168 | 1.34 s, 142 | 0.70 s, 126 | 0.64 s, 102 |
+| diamonds2 | 100 000 | 2.99 s, 296 | 3.23 s, 253 | 1.99 s, 207 | 1.19 s, 188 | 0.99 s, 138 |
+| layered8x2 | 100 000 | 3.97 s, 403 | 3.99 s, 348 | 2.59 s, 376 | 1.92 s, 296 | 1.62 s, 152 |
+| random8x3 | 100 000 | 6.85 s, 883 | 6.75 s, 751 | 5.19 s, 745 | 4.71 s, 856 | 3.05 s, 136 |
+| dense32 | 3 201 | 11.3 s, 2 027 | 12.6 s, 1 965 | 11.8 s, 2 230 | 10.5 s, 2 541 | 7.0 s, 24 |
+| random8x3, 10 % declared twice | 30 000 | 3.76 s, 583 | 3.92 s, 564 | 2.84 s, 450 | 2.69 s, 514 | not valid |
+| tree2 | 1 000 000 | 33.1 s, 1 805 | | 14.0 s, 1 078 | 9.6 s, 1 235 | |
+
+- **The layout is worth 1.1 to 3.4 times in time, and up to 39 % of the peak without much sharing.** With
+  much sharing it is worth nothing in memory: `random8x3` and `dense32` peak at the expansion, not at the fold.
+- **What holds the memory on shared graphs is the expansion.** `foldDag` keeps the root until it
+  knows whether a `Ref` is contested, because the walk that finds the last writer goes over the tree again;
+  every occurrence it looked at stays with it: 407 MiB live for `random8x3`, 1.6 GB for `dense32`. Dropped, the
+  peaks are 136 and 24 MiB. The second walk could go over the tops recorded by the first instead, but
+  on declarations that are not coherent it could then settle on another winner than today: that is a
+  change of behaviour, not made here.
+- **Stopping at the arrays**, without building the `Dag`, takes 64 MiB and 0.3 s on the chain and
+  `tree2`. The rest is the price of a `Dag` of maps of lists, which every driver reads.
+- **Peaks above 1 GB depend on when the last major collection falls**, not only on what is live: `dense32`
+  at 2 000, 2 500 and 4 000 nodes is 2 027, 2 028 and 4 007 MiB today, 2 000, 2 252 and 2 232 with one map.
+
+### Why nothing landed
+
+The rule named the recipes' own graphs and the files. *compact* gains its 5 % on the 3 301 files, but fails the
+other half of the rule: `dense32` at 3 201 nodes peaks 25 % higher. *compact* and *one map* do nothing measurable
+for the recipes either, so a more complex fold is not worth keeping. *trim* is small, and gains 20 % on no shape. *One map* is the one to come back to if graphs of tens of thousands
+of nodes ever matter: a quarter to a half of the time (none on `dense32`). It fails the small-change rule
+as written (`dense32` at 3 201 nodes peaks 10 % higher, which the sizes above suggest is chance), and it
+would be a second way of keeping edges beside the `Building` that `record`, `mergeDag` and `fromMagma`
+still need. *compact* also needs unchecked array writes: its first version wrote past the end of an
+array, gave equal results on 18 graphs including 1 101 file nodes, and crashed at 3 301.
+
+**Not measured:** a recipe's real commands, `run down`, `serve` (a declaration folds, then merges), more
+than one capability, other RTS options. The candidates were compared with today's fold on those 21 graphs,
+not on random recipes: that was due for one that landed. They are not in the repository.
+
 ## Not measured
 
 - `Help.printTree`, `Dot.printCograph` and `Query.pathedRefs` on their own: none is on a command

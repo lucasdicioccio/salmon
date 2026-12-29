@@ -6627,6 +6627,11 @@ monoidal no-op used so dependency-free ops still typecheck uniformly.
   reference is per path; no property generates `notes` or `dynamics` differences (only `help`);
   a conflict test that is not an equivalence; a strict-monad expansion; no real recipe was
   audited for coherence beyond the existing suites passing.
+  **A compact layout was tried and not kept** (2026-12-29): numbered nodes and flat arrays, or one map
+  instead of four, make the fold up to 3.4 times faster at 100 000 nodes and change nothing measurable on
+  the recipes' graphs (7 to 80 nodes). The memory on graphs with much sharing is the expansion, which
+  `foldDag` holds until it knows whether a second walk is needed. Numbers, and what to try first if large
+  graphs matter: `resources/graph-profiles.md`, "A compact fold, tried and not kept".
   **`stuck` in one pass (finding 2).** `Dag.stuck` was Kahn's algorithm by rounds: each round
   filtered every remaining node for "nothing I wait on remains", so a graph `d` levels deep cost
   `d` rounds over up to every node (chain of 3 000: 2 s; it bounded every concurrent pass and
