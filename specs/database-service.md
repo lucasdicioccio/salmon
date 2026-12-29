@@ -1,7 +1,9 @@
 # A small database service
 
-Status: **design, nothing built.** The owner settled the three [choices](#choices-made) on 2026-12-27; building waits
-for a separate go. Claims about salmon were read in the code of 2026-12-26; nothing was run for this document. What only
+Status: **the first slice is built** (2026-12-29): the worker, `salmon-database-worker`, which opens, gives a new login
+and closes. Its guide is `resources/database-service.md`, and [below](#8-which-program-and-the-first-slice) is what it
+does otherwise than planned here. The rest is design; each later part waits for its own go. The owner settled the three
+[choices](#choices-made) on 2026-12-27. Claims about salmon were read in the code of 2026-12-26; nothing was run for them. What only
 an earlier test ran, or nothing did, is said where it matters and again under [Limits](#limits).
 
 ## In short
@@ -237,6 +239,20 @@ network. A test writes the request documents, playing the front.
   password or verifier is in any report; a new login replaces the old one; closing refuses the login and keeps the
   data; an **empty document**, an unknown entry, an id with a quote and an id with a path each change nothing.
 
+**Built 2026-12-29**, as above, with these decisions:
+
+- PostgreSQL 16 or later is required. Before it, a role with `CREATEROLE` can make itself able to run programs on the machine, and
+  "not a superuser" would mean little.
+- The worker refuses to open a database while another one on the server, which is not the service's, takes every login. It never takes that right
+  away itself: the operator does, or keeps the logins out in `pg_hba.conf` and says so.
+- The verifier's file is named after the id **and the login's number**, so a file can never go with the wrong request.
+- A login's number only goes up. A closed database is opened again by a higher number, never by one given before.
+- To replace a login, the old one is refused and its sessions ended before the new password is set: a login may change its own
+  password, so an open session could otherwise put the old one back.
+- The catalogue refuses `size_limit_mb`, `keep_days_after_end` and `backups_are_at` until something enforces them, and
+  the answers say `backups: none`.
+- One wrong request in a document does not stop the others.
+
 Then, one at a time: 2. backups, the restore trial and removal; 3. the front; 4. the private network, on a real
 machine. Real data only after 4.
 
@@ -257,7 +273,7 @@ Not chosen: the front in a repository of its own, in any language, with the form
 
 ## Limits
 
-- Nothing here was built or run.
+- Only the first slice was built and run, against a throwaway server. The rest was not.
 - One machine: if it is down, the databases are down. No replica.
 - The operator and the worker can read all the data. The service does not hide it from them.
 - Never run, by the repository's own notes: the bucket copy of dumps, the nodes of `Remote.hs` on another Postgres

@@ -19,6 +19,7 @@ import qualified Test.BinarySpec as BinarySpec
 import qualified Test.InvokerSpec as InvokerSpec
 import qualified Test.InvokerBuildToolsSpec as InvokerBuildToolsSpec
 import qualified Test.LlmServerSpec as LlmServerSpec
+import qualified Test.DatabaseServiceSpec as DatabaseServiceSpec
 import qualified Test.OpenBaoSpec as OpenBaoSpec
 import qualified Test.OwnedOutputSpec as OwnedOutputSpec
 import qualified Test.InvokerEnvSpec as InvokerEnvSpec
@@ -324,6 +325,8 @@ main = JWTSigningSpec.unlessSigningChild . AccountOrderingSpec.unlessAccountChil
                   , PostgresTemplateSpec.sandboxTests
                   , PostgresUserSpec.sandboxTests
                   , PostgresRemoteSpec.sandboxTests
+                  , -- one postgres:16-alpine, no PATH shim: about three minutes
+                    DatabaseServiceSpec.sandboxTests
                   , PostgresTemplateRemoteSpec.sandboxTests
                   , PostgresMultiHostSpec.sandboxTests
                   , MigratorTemplateSpec.tests
@@ -401,6 +404,7 @@ main = JWTSigningSpec.unlessSigningChild . AccountOrderingSpec.unlessAccountChil
             , DirectiveStdinSpec.tests
             , AgentsExeSpec.tests
             , LlmServerSpec.tests
+            , DatabaseServiceSpec.tests
             , OpenBaoSpec.tests
             , BinaryOutputSpec.tests
             , ConsoleEncodingSpec.tests

@@ -70,6 +70,7 @@ sections live inside a longer guide; the guide around them explains why.
 - [Move the primary (switchover)](/docs-postgres-pair.html#what-a-switchover-actually-does)
 - [Watch a client keep writing across a switchover, on three qemu guests](/docs-postgres-pair.html#watching-it-happen)
 - [Turn up a Patroni cluster](/docs-patroni.html#turning-up-a-cluster-with-salmon-control-plane)
+- [Open and close small databases for programs that ask](/docs-database-service.html)
 
 ## Networks and clouds
 

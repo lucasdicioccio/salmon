@@ -78,6 +78,8 @@
 * New: `SreBox.AppInstance`, `SreBox.DnsFanout`, `SreBox.TerraformState`, `SreBox.PinnedEgress`, `SreBox.SsoFront`,
   `SreBox.BucketteNotifier`, `SreBox.Arm64Build`, `SreBox.GuestFixtures`, `SreBox.PostgresVmRootfs`, and
   `SreBox.Gcp.TrainingRun` with `SreBox.Gcp.BucketteGate` (Layer 0 only: never run against GCP).
+* `SreBox.DatabaseService`, `SreBox.DatabaseService.Request` (new): databases on one Postgres 16, opened and closed as a role that is
+  not a superuser, from requests of a less trusted program; each has one login, made from a verifier, that reaches nothing else.
 
 ## 0.5.0.0 -- 2026-12-13
 

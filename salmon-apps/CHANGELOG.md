@@ -43,6 +43,8 @@
   admin's connection string. Without the options the directive is the one it was.
 * `salmon-pgpair --start-at-boot`: `SreBox.PostgresPair`'s `pair_start_at_boot`. Without the flag the
   directive is the one it was.
+* `salmon-database-worker` (new): opens small Postgres databases for programs that ask, gives each a login, and closes them
+  (`SreBox.DatabaseService`). The first part of `specs/database-service.md`; not for real data yet.
 
 ## 0.5.0.0 -- 2026-12-13
 

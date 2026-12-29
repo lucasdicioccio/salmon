@@ -35,6 +35,7 @@ Dependency direction is strictly `salmon-core` ← `salmon-ops` ← `salmon-ops-
   on this machine's public address), `salmon-dev-host` (run up as root: the packages, capability grants and smoke rootfs the
   test layers need on a dev host), `salmon-arm64-build` (a static arm64 binary of this repository, compiled under emulation),
   `salmon-init-locally` (a machine's first setup, here or over ssh, then its follower service), `salmon-pg-backup`,
+  `salmon-database-worker` (opens and closes small databases that a less trusted program asks for),
   `salmon-pgvector-demo`, `salmon-gpu-train` and its budget gate `salmon-buckette-gate` (Layer 0 only), and for the
   tests `salmon-guest-fixtures` and `salmon-patroni-rootfs`.
 - `rs/`: **not a cabal package.** An experimental Rust workspace, outside `cabal.project` and
@@ -223,6 +224,7 @@ Details for each are in `resources/module-notes.md` under the same names.
 | Processes, output routing, node logs, daemons | `Builtin/Nodes/{Binary,Daemon,Detached}.hs`, `Builtin/NodeLog.hs` | `specs/salmon-as-init.md` |
 | Postgres, replication, templates | `Nodes/Postgres.hs`, `SreBox.PostgresTemplate` | |
 | CDC: logical decoding prerequisites, PeerDB peers and mirrors into ClickHouse | `Nodes/Postgres/Logical.hs`, `Nodes/PeerDB.hs`, `Nodes/ClickHouse.hs` | |
+| Databases on request: the worker of the database service | `SreBox.DatabaseService`, `SreBox.DatabaseService.Request`, `salmon-apps/src/DatabaseWorker.hs` | `specs/database-service.md`, `resources/database-service.md` |
 | Postgres pair / switchover | `SreBox.PostgresPair`, `SreBox.PostgresPairPrereqs` | `specs/pg-switchover.md`, `resources/postgres-pair.md` |
 | Patroni, etcd, cluster config, preferred leader, rolling maintenance, pgBackRest, HAProxy; `salmon-control-plane`'s `cp_patroni` | `Nodes/{Etcd,Patroni,Patroni/*,PgBackRest,Haproxy}.hs`, `salmon-apps/src/ControlPlane/Patroni/` | `specs/pg-patroni.md`, `resources/patroni.md` |
 | systemd services, jobs, timers | `Nodes/Systemd.hs`, `Nodes/Systemd/Job.hs` | |
