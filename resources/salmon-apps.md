@@ -57,6 +57,7 @@ entry says so, and says against what.
 | `salmon-migrator` | Postgres migrations, template databases, clones | yes | `template` in a VM (Layer 3); template/clone nodes in a container (Layer 2) |
 | `salmon-pgpair` | a Postgres primary/standby pair whose primary is declared | yes | switchovers under a writing client in VMs (Layer 3); TLS modes by hand in containers |
 | `salmon-pg-backup` | a `pg_dump` now, or the cron job that keeps taking one, here or over ssh | no | `dump --over` and `schedule` in a VM (Layer 3) |
+| `salmon-database-worker` | small Postgres databases for programs that ask: open, a new login, close | no | against PostgreSQL 16 in a rootless container, as a role that is not a superuser (Layer 2) |
 | `salmon-control-plane` | a Postgres pair or a Patroni cluster, bouncers, application instances, load balancers and DNS from one JSON file | no | the Patroni variant end to end in VMs (Layer 3); the pair variant Layer 0 only |
 | `salmon-pgvector-demo` | index a directory into pgvector, then search it by similarity | no | Layer 0; the recipe's nodes once in a container (Layer 2), not through the binary |
 | `salmon-init-locally` | the salmon user, its sudoers entry, an authorized key, on this machine or on another over ssh; then a service that follows a registry, whose documents can declare files, services, containers and web sites | no | the remote runs, and each kind of a document, against throwaway Ubuntu containers (Layer 2) |
@@ -223,6 +224,23 @@ writing through a switchover and the loss of the leader's guest
 any machine (Layer 0, and `config` and `run tree` by hand), a Cloud DNS call,
 a live Terraform root. Code:
 [`ControlPlane.hs`](../salmon-apps/src/ControlPlane.hs).
+
+### salmon-database-worker
+
+Opens small databases on one Postgres for programs that ask, gives each a login that reaches nothing else, gives it another one, and closes it
+keeping the data. It is the first part of the [database service](../specs/database-service.md): the program that listens to others, backups and removal are not
+written, so it is not for real data yet. Requests come one at a time or from a folder it follows; the
+[operator's guide](database-service.md) has the setup, the catalogue and the answers.
+
+```sh
+w="salmon-database-worker --catalogue /etc/salmon-database/catalogue.json"
+$w config --entry small-postgres --id k3v9x2m4 --login 1 | $w run up
+$w config --entry small-postgres --id k3v9x2m4 --closed  | $w run up
+```
+
+**Run:** the binary and its nodes against PostgreSQL 16 in a rootless container, as a role with `CREATEDB CREATEROLE` only (Layer 2,
+`Test/DatabaseWorkerSpec.hs`, `Test/DatabaseServiceSpec.hs`). **Not run:** another version of Postgres, a real server. Code:
+[`DatabaseWorker.hs`](../salmon-apps/src/DatabaseWorker.hs).
 
 ### salmon-pgvector-demo
 

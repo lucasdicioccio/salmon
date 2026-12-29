@@ -12435,6 +12435,53 @@ Layer 0: `Test.AgentsExeSpec`, with the trim script against a stand-in for Podma
 **Not run**: a real LLM service, `run serve`, Debian or Podman 4, an image of a registry with a login, an
 IPv6 address of the internet, a script that tries to break out of its container.
 
+## `SreBox.DatabaseService` and `salmon-database-worker`: databases on request (card `1c046274`)
+
+The worker of `specs/database-service.md`, first slice: open, new login, close. Operator's guide: `resources/database-service.md`. The format shared
+with the future front is `SreBox.DatabaseService.Request`, which has no node and no SQL.
+
+**A request is hostile until read.** The types of `Request` have no public constructor; ids are ASCII `a-z0-9` compared by range (`isLower` takes other
+alphabets). No refusal repeats what was sent. The directive **is** the request; the catalogue's path is an option of the program, and no word of a seed names a file,
+because a followed document can carry seeds too. `CLI.Config` never reads the catalogue.
+
+**Why `CREATE DATABASE` needs two labels.** It cannot be in a transaction, so there is a moment when the database has no comment. The login comes
+first, in one transaction with its label (`making`). A database without a label is ours only beside such a login, owned by the worker, and taking no connection:
+it is created `ALLOW_CONNECTIONS false`, which also means that it is never open to all, not even for a moment. Both labels change in one
+transaction afterwards; `checkDatabase` fails when they differ.
+
+**Replacing a login: refuse, evict, then give.** Setting the new password first and evicting after has a hole: a login may `ALTER ROLE` its own password, so an
+open session of the old holder can put the old one back in between. Such a session can also hold the row's lock without committing: `shutOut` ends
+sessions before each try, with a short `lock_timeout`. `evict` wants three looks without a session, because one that was authenticating when the login was refused
+shows up late. The number in the label is the last one *given*, so a run cut in `changing` goes on with the same request.
+
+**Rights.** PostgreSQL 16+: the worker has `ADMIN` on what it creates, and grants itself `INHERIT TRUE, SET FALSE`, which is what
+`pg_terminate_backend` asks for (the alternative, `pg_signal_backend`, reaches every session of the server). Before 16 `CREATEROLE` could grant
+`pg_execute_server_program`. The schema `public` belongs to the database's owner, so the login is granted `CREATE` on it from inside the new database, before anybody else
+can write there; the worker never connects to it again.
+
+**Other databases** are never touched. `REVOKE ... FROM PUBLIC` names one database, the service's own. One with the default right that is not
+the service's makes the worker refuse (`not-ready`), when a database is opened only: not at a new login, a close, or a second run.
+
+**Secrets.** `mkVerifier` takes exactly what Postgres takes for a verifier: any other text would be stored as a password and work as one. Scripts go on `psql`'s
+stdin (`Remote.remoteQuery`, whose failure has no argv). `runScript` cuts the verifier and its parts out of the server's words. The verifier's folder is the
+asking side's: `O_NOFOLLOW`, `O_NONBLOCK`, regular, at most 1024 bytes.
+
+**Nodes.** Database, login (or its closing: same `Ref`, so one graph cannot do both), answer. Every `down` is nothing. A refusal writes its answer, then throws; any other failure leaves
+the answer there. All scripts take one advisory lock, so `max_databases` holds with several workers.
+
+**Run (2026-12-29, in throwaway virtual machines of `scripts/remote-build.sh --vm`)**, `postgres:16-alpine` in rootless podman, reached over TCP as a role with
+`CREATEDB CREATEROLE` only: `Test.DatabaseServiceSpec` (Layer 0 and 2) and `Test.DatabaseWorkerSpec` in `salmon-apps` (the binary: one request at a
+time, 15 hostile ones, and `run serve --follow` on a folder with good and bad requests mixed, then an empty list, an empty file and broken JSON).
+- Each script stopped after each of its statements, then run again: one end state per action.
+- 12 random sequences of 3 to 7 requests for two databases, half of them cut first, against a model in Haskell: labels, which passwords work, the data.
+- A login that tries to give rights, rewrite the label, or hold its row in an open transaction. The guide's `pg_hba.conf` lines.
+- With the protection taken out, a test fails: `REVOKE ... FROM PUBLIC`, the evictions, the label, what makes a half-made database ours, the number that only
+  goes up, `redact`, `O_NOFOLLOW`, ASCII ids, the unknown field, a `down` that does nothing.
+
+**Not run**: another version of Postgres than 16 (the refusal of an older one was tried by raising the number in the script), a server over TLS or through several
+hosts (`admin_routing`), two workers at the same time, a process killed by the kernel (the cuts are between statements; Postgres does the rest), the worker as a
+systemd service with folders of three accounts, a sudden loss of power (the answer is not synced to the disk; the next run compares and repairs it).
+
 ## `SreBox.LlmServer` and `salmon-llm`: a language model for chat (card `f646b28c`)
 
 User guide: `resources/salmon-apps.md`, "salmon-llm". llama.cpp's `llama-server` as a systemd service; the release and model nodes and the

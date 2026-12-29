@@ -262,6 +262,7 @@ above, where this project's own conventions get enforced:
 | `Initialize`, `RemoteBootstrap`, `FollowService` | a machine's first setup, here or over ssh, then its follower service |
 | `JWTSigning` | JWT signing key management |
 | `MicroDNS`, `MicroDNSZone` | a minimal DNS server setup; one delegated public zone |
+| `DatabaseService` | small databases on one Postgres, each with one login that reaches nothing else, asked for by a less trusted program |
 | `LlmServer` | a llama.cpp server for chat and tool calls, held to declared memory, behind a key |
 | `OpenBao` | an OpenBao secret store and its clients' credentials |
 | `PgVectorDemo` | files embedded and searched in pgvector |
@@ -309,6 +310,7 @@ command line and what of it has been run:
 | `salmon-migrator` | Postgres migrations, template databases and clones (`config template`/`clone`) |
 | `salmon-pgpair` | a Postgres primary/standby pair whose primary is a declaration — see [`resources/postgres-pair.md`](resources/postgres-pair.md) |
 | `salmon-pg-backup` | take a Postgres dump now, or install the cron job that keeps taking one, here or on another machine |
+| `salmon-database-worker` | opens small Postgres databases for programs that ask, gives each a login, closes them; the first part of a [database service](specs/database-service.md) — see [`resources/database-service.md`](resources/database-service.md) |
 | `salmon-pgvector-demo` | index a directory into pgvector with a local or stand-in embedder, then search it by similarity |
 | `salmon-openbao` | an OpenBao secret store on a machine, initialised so that only its holders can open it, with a credential per client — see [`resources/salmon-apps.md`](resources/salmon-apps.md#salmon-openbao) |
 | `salmon-llm` | a language model for chat and tool calls on a machine's processor, llama.cpp behind an OpenAI-style endpoint with a key, for agents-exe among others — see [`resources/salmon-apps.md`](resources/salmon-apps.md#salmon-llm) |

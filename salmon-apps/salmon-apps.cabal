@@ -52,6 +52,7 @@ library
                     ThrowawayVms
                     OpenBao
                     LlmServer
+                    DatabaseWorker
                     Publish
                     GuestFixtures
                     MinimalImage
@@ -163,6 +164,14 @@ executable salmon-openbao
 
 executable salmon-llm
     main-is:          LlmServerApp.hs
+    build-depends:    base >=4.16.3.0 && <4.22
+                    , salmon-apps
+    hs-source-dirs:   app
+    ghc-options:      -threaded
+    default-language: Haskell2010
+
+executable salmon-database-worker
+    main-is:          DatabaseWorkerApp.hs
     build-depends:    base >=4.16.3.0 && <4.22
                     , salmon-apps
     hs-source-dirs:   app
@@ -337,6 +346,7 @@ test-suite salmon-apps-test
     other-modules:    Test.ClickHouseToySpec
                     , Test.NamedRuns
                     , Test.ControlPlaneSpec
+                    , Test.DatabaseWorkerSpec
                     , Test.ControlPlanePatroniSpec
                     , Test.ControlPlanePatroniMonitoringSpec
                     , Test.ControlPlanePatroniAlertsSpec
@@ -387,8 +397,8 @@ test-suite salmon-apps-test
                     , unix ^>=2.8.7.0
     -- puts both binaries on the PATH of `cabal test`, for the opt-in real-GCP
     -- tier (Test.GcpLive); it runs them as children, with an environment of its own.
-    -- And salmon-machine, for Test.SmallMachineNetworkSpec
-    build-tool-depends: salmon-apps:salmon-gcp-toy, salmon-apps:salmon-cloudrun, salmon-apps:salmon-machine
+    -- And salmon-machine, for Test.SmallMachineNetworkSpec, salmon-database-worker for Test.DatabaseWorkerSpec
+    build-tool-depends: salmon-apps:salmon-gcp-toy, salmon-apps:salmon-cloudrun, salmon-apps:salmon-machine, salmon-apps:salmon-database-worker
     ghc-options:      -Wall
     default-language: Haskell2010
     default-extensions: OverloadedStrings

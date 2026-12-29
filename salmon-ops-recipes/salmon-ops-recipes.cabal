@@ -49,6 +49,8 @@ library
                    , SreBox.AgentsExe
                    , SreBox.AgentsExe.Sessions
                    , SreBox.LlmServer
+                   , SreBox.DatabaseService
+                   , SreBox.DatabaseService.Request
                    , SreBox.OpenBao
                    , SreBox.OpenBao.Client
                    , SreBox.SsoFront
@@ -280,6 +282,7 @@ test-suite salmon-ops-recipes-test
                     , Test.CheckSpec
                     , Test.AgentsExeSpec
                     , Test.LlmServerSpec
+                    , Test.DatabaseServiceSpec
                     , Test.OpenBaoSpec
                     , Test.AmendNodeSpec
                     , Test.CardTemplateSpec
