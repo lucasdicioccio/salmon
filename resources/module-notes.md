@@ -9356,7 +9356,8 @@ to the next, so on a used tree the early digest was right by luck; the end-to-en
 **Run** (2026-12-29): `Test/HaproxySpec.hs`, two properties (the edge, for any configuration; four real passes of the
 files in a temporary directory over no file or somebody else's), both failing without the fix;
 the container suites of `salmon-ops-recipes` and `salmon-apps`; `Patroni control plane end to end` in a throwaway machine, once
-without the fix (step (c) fails as above, every other step passes) and twice with it (passing: step (c) changes nothing).
+without the fix (it stops at step (c)'s verdict, as above; the verdicts after it were not reached) and twice with it (passing: step
+(c) changes nothing).
 **Not run**: a box already in service, upgraded; `run serve`; HAProxy installed by the same `run up` (the guests have the
 package). **Seen while reading, not changed**: `haproxy.cfg` does not wait for the package's install, and Debian's package
 ships that file as a conffile, so a first `run up` on a machine without HAProxy may stop at dpkg's prompt, as
