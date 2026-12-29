@@ -233,6 +233,7 @@ one module per concern:
 | `RunAs` | running a node's commands as another user (`runuser` by default) |
 | `Rsync` | file/secret transport over rsync |
 | `SalmonInit`, `InitImage` | services under `rs/salmon-init`, salmon's own PID 1, and its placement in an image |
+| `Scaleway.*` | Scaleway Elastic Metal servers over the API: one that is there, an operating system on it, one ordered and deleted by its declaration (run once for real; see [`resources/scaleway.md`](resources/scaleway.md)) |
 | `Secrets` | secret material placement |
 | `Self` | uploading and re-invoking this binary on a remote machine |
 | `Spago` | PureScript/Spago builds |
@@ -384,6 +385,9 @@ triggered by pushing a `vX.Y.Z` tag.
   the GCP builtins against a real, throwaway project with the `salmon-gcp-toy`
   binary: what it declares, how to read an `up`/`up`/`down` run, and what the
   automated (Layer 0) tests cannot tell you.
+- [`resources/scaleway.md`](resources/scaleway.md) — Scaleway Elastic Metal servers:
+  declaring one, what keeps salmon from ordering twice, erasing or deleting, what it
+  costs, what one real run showed, and what stays open.
 - [`resources/salmon-apps.md`](resources/salmon-apps.md) — one entry per `salmon-apps`
   binary: what it is for, its seed, a minimal command line, and what of it has
   actually been run (and what is Layer 0 only).

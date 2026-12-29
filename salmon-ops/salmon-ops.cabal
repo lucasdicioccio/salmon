@@ -180,6 +180,10 @@ library
                    , Salmon.Builtin.Nodes.Rsync
                    , Salmon.Builtin.Nodes.Routes
                    , Salmon.Builtin.Nodes.Self
+                   , Salmon.Builtin.Nodes.Scaleway.CloudInit
+                   , Salmon.Builtin.Nodes.Scaleway.Core
+                   , Salmon.Builtin.Nodes.Scaleway.ElasticMetal
+                   , Salmon.Builtin.Nodes.Scaleway.Guard
                    , Salmon.Builtin.Nodes.SecretDelivery
                    , Salmon.Builtin.Nodes.Secrets
                    , Salmon.Builtin.Nodes.Spago

@@ -611,6 +611,9 @@ GCP_FLAG = ('its tests drive a stand-in <code>gcloud</code>; what met a real pro
             '<a href="/log-gcp-coverage.html">GCP coverage</a>')
 
 
+SCALEWAY_FLAG = 'its tests drive a stand-in for the API; run once against Scaleway'
+
+
 def page_maturity():
     mods = inventory()
     cov, spec_paths, spec_cases = scan_tests([m[2] for m in mods])
@@ -685,6 +688,8 @@ run; blank: none. Hover a mark for the spec modules.
             flags = []
             if short.startswith("Gcp."):
                 flags.append(GCP_FLAG)
+            if short.startswith("Scaleway."):
+                flags.append(SCALEWAY_FLAG)
             for l in (2, 3):
                 lspecs = layers.get(l, ())
                 if lspecs and all((s, l) in never for s in lspecs):

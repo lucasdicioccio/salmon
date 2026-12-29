@@ -232,6 +232,7 @@ Details for each are in `resources/module-notes.md` under the same names.
 | Waiting for a service to answer (probe, deadline) | `Nodes/Readiness.hs` | |
 | AppArmor local overrides (relax/tighten a shipped profile; Layer 0 only) | `Nodes/AppArmor.hs` | |
 | GCP (compute, DNS, load balancer, storage, secrets) | `Nodes/Gcp/` | `specs/gcloud-support.md`, `resources/gcp-toy-validation.md` |
+| Scaleway Elastic Metal: a server that is there, an OS on it, ordering and deleting one; the guards to share with Instances (run once for real, its failures Layer 0 only) | `Nodes/Scaleway/{Core,Guard,CloudInit,ElasticMetal}.hs` | `resources/scaleway.md` |
 | What a document alone can declare for a machine that follows with `salmon-init-locally` (files, services, containers, web sites behind a sign-in) | `SreBox.Recipes`, `salmon-apps/src/Initializer.hs` (`Directive`) | `resources/salmon-apps.md` |
 | Running this salmon on a remote machine: self upload, bootstrap (binary per architecture, verified), the first setup of a machine here or over ssh, then its follower service (`salmon-init-locally`) | `Nodes/{Self,Bootstrap}.hs`, `SreBox.{Initialize,RemoteBootstrap,FollowService}` | `specs/pull-mode.md` |
 | arm64: the emulator registered with the kernel, a static arm64 build through it (`salmon-arm64-build`) | `Nodes/Arm64Emulation.hs`, `SreBox.Arm64Build` | |
