@@ -250,6 +250,13 @@ tests =
                 provable t = t.stored_label == "agents-exe" && not t.stored_used && t.stored_name `elem` ([snapshotOf c n | c <- "abc", n <- [1 .. 9]] <> map containerOf "abc")
             pure (sort gone === sort [t.stored_name | t <- things, provable t])
         , testProperty "a declaration survives its JSON" $ forAll anyAgents $ \a -> Aeson.decode (Aeson.encode a) === Just a
+        , testProperty "where a key comes from changes no node, no file and no argument" $ forAll anyAgents $ \a ->
+            let sent = a{agents_keys = [k{key_from = FromFile "/keys/x"} | k <- a.agents_keys]}
+             in (publicText a, rendered a) === (publicText sent, rendered sent)
+        , testCase "a key of Google's is asked for where agents-exe runs: nothing is sent" $ do
+            let key = Key "main" (FromGoogle (GoogleSecret "made-up-project" "llm-main" "latest" Nothing Nothing))
+                (ops, there) = sendKey silent (Ssh.ClientOpts Nothing Nothing []) (Ssh.Remote "op" "server") SecretDelivery.WithSudo declared key
+            assertEqual "" (0, key) (length ops, there)
         , testProperty "a prompt is a value: it changes the parameters and no template" $ forAll anyAgents $ \a ->
             let other = a{agents_agents = [g{agent_prompt = ["x"], agent_model = "y", agent_announce = "z"} | g <- a.agents_agents]}
              in map templateOf a.agents_agents === map templateOf other.agents_agents
@@ -373,7 +380,7 @@ anyAgents = do
     slugs <- (nub <$> listOf1 anyWord) `suchThat` all (not . Text.isSuffixOf "-summarizer")
     agents <- mapM (\s -> Agent s <$> anyText <*> listOf anyText <*> elements names <*> (("m" <>) <$> anyWord) <*> oneof [pure Nothing, fmap Just (Compaction <$> elements names <*> anyWord <*> choose (1, 1000000) <*> oneof [pure Nothing, Just <$> anyText])] <*> pure Nothing <*> pure Nothing <*> pure Nothing) (take 4 slugs)
     containers <- oneof [pure Nothing, Just <$> anySessions]
-    sources <- mapM (\k -> elements [FromFile ("/keys/" <> Text.unpack k), FromOpenBao (BaoSecret "/etc/openbao/clients/agents-exe.json" ("agents-exe/" <> k) "value")]) keys
+    sources <- mapM (\k -> elements [FromFile ("/keys/" <> Text.unpack k), FromOpenBao (BaoSecret "/etc/openbao/clients/agents-exe.json" ("agents-exe/" <> k) "value"), FromGoogle (GoogleSecret "made-up-project" k "latest" Nothing Nothing), FromGoogle (GoogleSecret "made-up-project" k "3" (Just "/etc/google.json") (Just "serviceAccount:agents@made-up-project.iam.gserviceaccount.com"))]) keys
     let imaged g = g{agent_image = (\s -> (s.sessions_images !! 0).image_name) <$> containers}
     pure declared{agents_sessions = containers, agents_keys = [Key k source | (k, source) <- zip keys sources], agents_endpoints = endpoints, agents_agents = map imaged agents}
 

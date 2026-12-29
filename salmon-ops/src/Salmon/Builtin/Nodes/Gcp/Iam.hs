@@ -65,6 +65,9 @@ data Principal
     = ServiceAccount Text
     | User Text
     | Group Text
+    | -- | one identity of a workload identity pool, by its whole name:
+      -- @principal:\/\/iam.googleapis.com\/...\/subject\/...@
+      Federated Text
     deriving (Eq, Show)
 
 -- | A binding of a principal to a role on a resource.
@@ -79,6 +82,7 @@ renderPrincipal :: Principal -> Text
 renderPrincipal (ServiceAccount x) = "serviceAccount:" <> x
 renderPrincipal (User x) = "user:" <> x
 renderPrincipal (Group x) = "group:" <> x
+renderPrincipal (Federated x) = x
 
 {- | Creates a service account if it does not exist.
 

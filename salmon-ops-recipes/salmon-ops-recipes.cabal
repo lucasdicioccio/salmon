@@ -280,6 +280,7 @@ test-suite salmon-ops-recipes-test
                     , Test.CheckSpec
                     , Test.AgentsExeSpec
                     , Test.LlmServerSpec
+                    , Test.GoogleKeysSpec
                     , Test.OpenBaoSpec
                     , Test.AmendNodeSpec
                     , Test.CardTemplateSpec

@@ -142,6 +142,8 @@ import qualified Salmon.Builtin.Nodes.Certificates as Certs
 import qualified Salmon.Builtin.Nodes.Debian.OS as Debian
 import Salmon.Builtin.Nodes.Debian.Package (Package (..), deb, packagesKept)
 import qualified Salmon.Builtin.Nodes.Filesystem as FS
+import Salmon.Builtin.Nodes.Gcp.Core (gcloud)
+import qualified Salmon.Builtin.Nodes.Gcp.Iam as Iam
 import qualified Salmon.Builtin.Nodes.Keys as Keys
 import qualified Salmon.Builtin.Nodes.Netfilter as Nft
 import Salmon.Builtin.Nodes.Nginx (Upstream (..))
@@ -191,6 +193,8 @@ data Report
     | RunAgents !AgentsExe.Report
     | RunRemote !Remote.Report
     | RunUpload !SecretDelivery.Report
+    | -- | on the machine that declares: who may read the agents' keys
+      RunGrant !Iam.Report
     | -- | this machine's sites, applied again with the agents' name or without
       RunSites !(UpDown.Report Extension)
     deriving (Show)
@@ -1026,7 +1030,7 @@ agentsAt r d plan = case AgentsExe.agentsProblems a of
         Remote.runThereWith
             Remote.defaultOptions
                 { Remote.there_binaries = [(agentsBinaryName, Bootstrap.ThisPlatformOnly (Self.SelfPath a.agents_binary))]
-                , Remote.there_before = concatMap fst sent
+                , Remote.there_before = concatMap fst sent <> AgentsExe.readersGranted (contramap RunGrant r) gcloud a
                 , Remote.there_down = Just there
                 }
             (contramap RunRemote r)

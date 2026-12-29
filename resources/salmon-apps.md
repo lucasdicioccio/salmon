@@ -1135,7 +1135,8 @@ agents-exe. Without `--at` it does the same on the machine it runs on, as root.
   otherwise. Sessions stay; a run under way at that moment is stopped.
 - **Keys** go over ssh into a file only the service's account reads. They are in
   no argument, unit, log or report. A new key is used from the restart on. They
-  can come from an OpenBao store instead ([salmon-openbao](#salmon-openbao)).
+  can come from an OpenBao store instead ([salmon-openbao](#salmon-openbao)),
+  or from [Google Secret Manager](#keys-from-google-secret-manager), key by key.
 - **An endpoint without a `key`** is asked without authentication.
 - **A model of your own** on that server or a private network:
   [salmon-llm](#salmon-llm).
@@ -1159,6 +1160,80 @@ agents-exe. Without `--at` it does the same on the machine it runs on, as root.
 
 **Run** end to end in a virtual machine, with stand-ins for GitHub and for the
 two LLM services. Not run: a real LLM service, a browser, the public internet.
+
+#### Keys from Google Secret Manager
+
+> Never run against Google: only against a stand-in. What Google does is from its
+> documentation, read on 2026-12-29.
+
+In `agents.json`, only the key's `from` changes; keys from files, OpenBao and
+Google can stand side by side:
+
+```json
+, "keys":
+    [ {"id": "big",   "from": {"google": {"project": "my-project", "secret": "llm-big"}}}
+    , {"id": "cheap", "from": {"file": "/home/me/keys/cheap"}} ]
+```
+
+The secret's whole content is the key. The server asks for it with `gcloud`, which
+has to be installed there and found by root; salmon does not install it.
+
+- **A new version** is used from the next `run up` on, which restarts agents-exe
+  once. The same key again, in a new version or from another place, restarts
+  nothing. `"version": "3"` stays on that one: Google advises it over the latest.
+- **No clear answer** (not allowed, no network, a version that is disabled,
+  destroyed or empty): `run up` fails, says which secret, and agents-exe goes
+  on with the keys it has. A disabled latest version is not replaced by the one before.
+
+**On a server of Google's** (Compute Engine) there is no credential to keep: it is
+its service account. Make one for this server alone, and give the server the
+`cloud-platform` scope:
+
+```sh
+gcloud iam service-accounts create agents --project my-project
+gcloud secrets create llm-big --replication-policy automatic --data-file big.key --project my-project
+gcloud secrets add-iam-policy-binding llm-big --project my-project \
+  --member serviceAccount:agents@my-project.iam.gserviceaccount.com \
+  --role roles/secretmanager.secretAccessor
+```
+
+The last command lets it read that secret and nothing else. Never give the role on
+the project: that is every secret, future ones too. Or have salmon run that command:
+with `"reader": "serviceAccount:agents@my-project.iam.gserviceaccount.com"` beside
+`"secret"` and with `--at`, your laptop's `gcloud` login does it before the server is
+asked, and `run down` takes it back. Google needs two minutes or more to act on
+it, so a first `run up` may be refused: run it again. A reader you change or drop keeps
+its access until you remove it.
+
+Every program on that server, of any account, can ask Google's metadata server for the same
+access. The [containers of conversations](#conversations-in-containers) cannot.
+
+**On any other server**, take the first of these that will do:
+
+1. **Nothing of Google's on the server.** Read the key on your laptop and send it as
+   a file, as above: `gcloud secrets versions access latest --secret llm-big
+   --project my-project > big.key`. The server then has the keys it uses anyway, and
+   a thief gets no more than those.
+2. **A certificate** ([workload identity federation](https://docs.cloud.google.com/iam/docs/workload-identity-federation-with-x509-certificates)),
+   if you have an authority of your own that issues them. `"credential"` is the path, on the server, of
+   what `gcloud iam workload-identity-pools create-cred-config` writes; give it
+   `--credential-cert-configuration-output-file` with a path on the server too, because salmon
+   does not look in root's `gcloud` settings. That file is not secret, the certificate's private
+   key is. The reader is `principal://iam.googleapis.com/projects/NUMBER/locations/global/workloadIdentityPools/POOL/subject/NAME`.
+   It needs gcloud 538 or later on the server.
+3. **A service account's key file**, its path in `"credential"`, root's and `0600`. Google
+   advises against these, and refuses to make them in organisations created since May 2024 unless allowed.
+
+Whoever steals the credential of 2 or 3 can, from anywhere, read those secrets: every
+enabled version, old ones and **the ones you write later**. They cannot change them, nor read
+another secret, if the account has no other role. With 2 it ends with the certificate (390
+days at most); with 3 it does not end by itself. After a theft: take the binding away
+(`remove-iam-policy-binding`), then delete the key or the account, **then** change the keys at the
+LLM services. Disable old versions: nobody needs them.
+
+**What it costs**: each `run up` reads each key once, twice when one changed. Google bills
+reads past 10,000 a month and versions past 6
+([prices](https://cloud.google.com/secret-manager/pricing)).
 
 #### Conversations in containers
 

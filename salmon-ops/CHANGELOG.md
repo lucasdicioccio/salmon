@@ -55,6 +55,8 @@
   it did.
 * `Nginx.Edge.EdgeConfig` gained `edge_gate`: one sign-in for many names, families of names by suffix, and the session's
   cookie kept from every service. `Nothing` renders what it did.
+* `Gcp.SecretManager.accessSecretVersion` (new): the bytes of a secret's version without a node, never as somebody logged in to
+  `gcloud` on the machine. `Gcp.Iam.Principal` gained `Federated` (breaking for code that matches it).
 * `Podman.Quadlet.Container` gained `containerPodmanArgs` (`PodmanArgs=`). `[]` renders what it did.
 * `Filesystem.appendLineIfMissing`: a file whose last line had no line end got the new line joined to it.
 * `Bootstrap.onTarget` is exported.
