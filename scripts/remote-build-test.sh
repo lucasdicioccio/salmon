@@ -283,6 +283,44 @@ start_vm; hanging; kill -9 "-$(cat "$STATE/vmpid")"; wait $pid; expect "the mach
 touch "$STATE/slowboot"; start_vm; sleep 1.5; kill -TERM $pid; wait $pid; gone_soon; expect "interrupted while it starts: nothing left there" 0 $?; rm "$STATE/slowboot"
 IDLE_S=1; export IDLE_S; out=$({ printf 'salmon-vm 1 r 10240\n'; tar c -C "$T/repo" file; sleep 5; } | "$T/bin/nc" 2>&1); holds "a silent caller" caller-gone; unset IDLE_S
 
+echo "# a machine whose disk is full: the entry that is sent, with stand-ins for the kernel's log and the run"
+# the port is one socket for both directions, which the entry gets as stdin; stdout is a pipe of the agent's
+cat >"$STATE/entry" <<'S'
+exec python3 -c '
+import os, socket, subprocess, threading, time
+ours, port = socket.socketpair()
+def pump():
+    while data := ours.recv(4096): os.write(1, data)
+threading.Thread(target=pump, daemon=True).start()
+code = subprocess.Popen(["bash", "./entry.sh"], stdin=port, stdout=port).wait()
+port.shutdown(socket.SHUT_WR); port.close(); time.sleep(0.3); os._exit(code)'
+S
+printf '#!/bin/sh\nexec /usr/bin/id -u\n' >"$T/bin/id"
+printf '#!/bin/sh\ncat "$STATE/dmesg"\nexec sleep 30\n' >"$T/bin/dmesg"
+printf '#!/bin/sh\necho the run goes on\nexec sleep "$(cat "$STATE/run-takes")"\n' >"$T/bin/runuser"
+chmod +x "$T/bin/id" "$T/bin/dmesg" "$T/bin/runuser"
+export SALMON_VM_SYSRQ=$STATE/sysrq
+io_error() { echo "I/O error, dev $1, sector 68484096 op $2 flags 0x0 phys_seg 1 prio class 2"; }
+full() { # full NAME: a machine that says nothing more, as a full one does, whose kernel log is $STATE/dmesg
+  : >"$SALMON_VM_SYSRQ"; echo 40 >"$STATE/run-takes"; SECONDS=0; call --vm; expect "$1 ends the run" 70 $code
+  holds "$1: the reason names the disk" "THE DISK OF THE VIRTUAL MACHINE WAS FULL"
+  [ $SECONDS -lt 20 ]; expect "$1: at once" 0 $?
+  gone_soon; expect "$1: nothing left there" 0 $?
+}
+{ echo "EXT4-fs (vda2): mounted filesystem"; io_error vda '0x1:(WRITE)'; } >"$STATE/dmesg"; full "a write that failed"
+echo "Aborting journal on device vda2-8." >"$STATE/dmesg"; full "a journal given up"
+{ echo "EXT4-fs (vda2): mounted filesystem"; io_error vda '0x0:(READ)'; io_error vdb '0x1:(WRITE)'; } >"$STATE/dmesg"
+: >"$SALMON_VM_SYSRQ"; echo 1 >"$STATE/run-takes"
+call --vm; expect "other words of the kernel end nothing" 0 $code; holds "and the run goes on" "exit 0"; lacks "and no disk is blamed" "WAS FULL"
+expect "nor is the machine powered off by them" "" "$(cat "$SALMON_VM_SYSRQ")"
+# the watcher alone: it powers the machine off itself, whether the caller hangs up or not
+io_error vda '0x1:(WRITE)' >"$STATE/dmesg"; mkdir "$STATE/alone"; printf 'r1\0' >"$STATE/alone/args"; : >"$STATE/alone/vars"; echo 7 >"$STATE/run-takes"
+(cd "$STATE/alone" && bash "$HERE/throwaway-vm/entry-run.sh" </dev/null >/dev/null 2>&1)
+expect "the machine powers itself off" o "$(cat "$SALMON_VM_SYSRQ")"
+rm "$T/bin/id" "$T/bin/dmesg" "$T/bin/runuser"
+echo 'printf "@@remote-build %s disk-full\n@@remote-build %s exit 70\n@@remote-build %s exit 0\n" $(for _ in 1 2 3; do head -zn1 args | tr -d "\0"; echo; done); exit 0' >"$STATE/entry"
+call --vm; expect "what the run says of itself after that does not count" 70 $code; holds "nor in the summary" "exit 70"
+
 echo "# making an image"
 call vm-image HEAD; expect "only of master" 64 $code
 git -C "$T/repo" update-ref refs/remotes/origin/master HEAD
@@ -299,6 +337,8 @@ call vm-image; expect "an image whose build fails" 1 $code; expect "is not saved
 
 cmp -s "$HERE/../salmon-ops-recipes/test/Test/NamedRuns.hs" "$HERE/../salmon-apps/test/Test/NamedRuns.hs"
 expect "both suites hold the same Test.NamedRuns" 0 $?
+cmp -s "$HERE/../salmon-ops-recipes/test/Test/ServiceOrder.hs" "$HERE/../salmon-ops-recipes-experimental/test/Test/ServiceOrder.hs"
+expect "both suites hold the same Test.ServiceOrder" 0 $?
 
 echo
 [ $failures = 0 ] && echo "all passed" || { echo "$failures FAILED"; exit 1; }
