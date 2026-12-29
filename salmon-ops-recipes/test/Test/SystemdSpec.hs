@@ -17,7 +17,7 @@ transition. Both were what made this node worth giving a check at all.
 of the unit file in a temporary directory (no systemd), graph shape, and
 QuickCheck properties that the file node renders what it rendered before.
 -}
-module Test.SystemdSpec (tests, userTests, startLimitPathTests, authoredServiceNotes) where
+module Test.SystemdSpec (tests, userTests, startLimitPathTests, authoredServiceNotes, withUserUnits, withFreshServicesNamed) where
 
 import Control.Concurrent (threadDelay)
 import Control.Exception (bracket, finally, try)
@@ -574,16 +574,18 @@ freshTests =
                 now = Systemd.systemdServiceWatchingFresh digest watched silent ignoreTrack ignoreTrack cfg
              in describeFull now === describeFull before
                     .&&. map describeFull (predecessorsOf now) === map describeFull (predecessorsOf before)
-    , testProperty "its unit file node stands on the Track' as well, and nothing else changes" $
-        forAll genCase $ \(digest, d, name, watched) ->
+    , testProperty "its unit file node stands on the Track' as well, and nothing else changes; systemdServiceWatchingAfter's too" $
+        forAll ((,) <$> elements [False, True] <*> genCase) $ \(fresh, (digest, d, name, watched)) ->
             let cfg = service d name
                 prereq = op "prereq" nodeps $ \actions -> actions{ref = mkRef "prereq" name}
                 t = Track (const prereq)
                 fileOf o = [p | p <- predecessorsOf o, fmap (.shorthand) (opAct p) == Just "file-contents"]
                 filePreds o = map (map describeFull . predecessorsOf) (fileOf o)
                 before = Systemd.systemdServiceWatchingWith digest watched silent ignoreTrack t cfg
-                now = Systemd.systemdServiceWatchingFresh digest watched silent ignoreTrack t cfg
+                now = (if fresh then Systemd.systemdServiceWatchingFresh else Systemd.systemdServiceWatchingAfter) digest watched silent ignoreTrack t cfg
              in filePreds now === map (<> [describeFull prereq]) (filePreds before)
+                    .&&. describeFull now === describeFull before
+                    .&&. map describeFull (predecessorsOf now) === map describeFull (predecessorsOf before)
     , testCase "folded, the two variants' graphs have the same nodes and representatives" $ do
         let t = Track (\_ -> FS.filecontents (FS.FileContents "/etc/a.conf" ("x" :: Text)))
             both mk = op "both" (deps [mk n | n <- ["a.service", "b.service"]]) id
@@ -655,6 +657,8 @@ userTests =
         AllFinish
         [ testCaseSteps "two services changed in one pass both restart in it, an unchanged pass restarts neither" $ \step ->
             withUserUnits $ \unitDir -> withTempDir $ \tmp -> withFreshServices unitDir $ \names -> samePass step unitDir tmp names
+        , testCaseSteps "systemdServiceWatchingAfter: over a file somebody else left, one start, a second identical pass restarts nothing, a change is served by its own pass" $ \step ->
+            withUserUnits $ \unitDir -> withTempDir $ \tmp -> withFreshServices unitDir $ \names -> mapM_ (afterPass step unitDir tmp) (take 1 names)
         , testCaseSteps "the default down (disablingOnDown's): run down stops, disables and leaves no link; a second run down is clean; the opt-out's dangling link is removed" $ \step ->
             withUserUnits $ \unitDir -> withFreshServices unitDir $ \names -> mapM_ (disablingPass step unitDir) (take 1 names)
         , testCaseSteps "a unit systemd gave up on (start-limit-hit) is brought up by the next run up once its cause is fixed" $ \step ->
@@ -1177,6 +1181,30 @@ samePass step unitDir tmp names = do
     third <- starts
     assertEqual "an unchanged pass restarted a unit" second third
 
+-- | 'Systemd.systemdServiceWatchingAfter' over four passes.
+afterPass :: (String -> IO ()) -> FilePath -> FilePath -> Text -> IO ()
+afterPass step unitDir tmp name = do
+    let conf = tmp </> "app.conf"
+        cfg = (service unitDir name){Systemd.config_scope = Systemd.User, Systemd.config_service = sleeper, Systemd.config_install = Systemd.Install "default.target"}
+        sleeper = Systemd.Service Systemd.Simple "" "" "0022" (Systemd.Start "/bin/sleep" ["infinity"]) Systemd.OnFailure Systemd.Process "/" Systemd.noHardening
+        graph :: Text -> Op
+        graph v = Systemd.systemdServiceWatchingAfter Systemd.PlainDigest [conf] silent ignoreTrack (Track (\_ -> FS.filecontents (FS.FileContents conf v))) cfg
+        started = (,) <$> showProperty name "ActiveState" <*> showProperty name "InactiveExitTimestampMonotonic"
+    writeFile conf "somebody else's"
+    step "first pass"
+    assertBool "first up failed" =<< runUp (graph "v1")
+    first <- started
+    assertEqual "" "active" (fst first)
+    step "second identical pass"
+    assertBool "second up failed" =<< runUp (graph "v1")
+    assertEqual "restarted" first =<< started
+    step "a change, then the same again"
+    assertBool "third up failed" =<< runUp (graph "v2")
+    third <- started
+    assertBool "the change was not served by its own pass" (third /= first)
+    assertBool "fourth up failed" =<< runUp (graph "v2")
+    assertEqual "restarted" third =<< started
+
 {- | 'Systemd.disablingOnDown' at Layer 0: the steps its @down@ takes, the
 argv, and what the amendment leaves alone. The same @down@ runs against a
 real user manager in 'userTests'.
@@ -1328,7 +1356,7 @@ withUserUnits act = do
             | not present -> skip (dir <> " does not exist")
             | otherwise -> act dir
   where
-    skip why = hPutStrLn stderr ("SKIPPED: " <> why <> "; systemdServiceWatchingFresh was not run against a real systemd")
+    skip why = hPutStrLn stderr ("SKIPPED: " <> why <> "; no unit was run by a real systemd")
 
 {- | Two service names nothing real has, and a cleanup by those exact names
 that does not trust the nodes' own @down@.

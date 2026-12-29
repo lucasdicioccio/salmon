@@ -28,7 +28,7 @@ Differences from the nginx edge, on purpose:
   its HTTP port as on HTTPS (it has no redirect), so listening on 80 would
   proxy the routes in clear text. 'ks_edge_http_port' opts in.
 * __The unit restarts on a change of the config file or of a certificate or
-  key /file/__ ('Systemd.systemdServiceWatchingKeyed', keyed because a key
+  key /file/__ ('Systemd.systemdServiceWatchingAfter', keyed because a key
   file must not have a plain digest in a world-readable unit); not on an
   ACME renewal, which the daemon presents at the next handshake by itself.
 * The service runs with @UMask=0077@, so the ACME account key, keys and
@@ -343,7 +343,7 @@ setup ::
     KsEdgeConfig ->
     Op
 setup r systemctl prereqs cfg =
-    Systemd.systemdServiceWatchingKeyed (watchedFiles cfg) r systemctl trackConfig (systemdConfig cfg)
+    Systemd.systemdServiceWatchingAfter Systemd.KeyedDigest (watchedFiles cfg) r systemctl trackConfig (systemdConfig cfg)
   where
     trackConfig :: Track' Systemd.Config
     trackConfig = Track $ \_ ->

@@ -181,9 +181,10 @@ data UnitOptions
     , unit_hardening :: Systemd.Hardening
     , unit_fresh :: Bool
     -- ^ 'Systemd.systemdServiceWatchingFresh' instead of
-    -- 'Systemd.systemdServiceWatchingKeyed', with microdns's binary watched
-    -- too: the files are copied before their digest is taken, so a second
-    -- @run up@ rewrites and restarts nothing, and a new binary restarts it.
+    -- 'Systemd.systemdServiceWatchingAfter', with microdns's binary watched
+    -- too: a new binary restarts it, and so does a unit file newer than its
+    -- start. Either way the files are copied before their digest is taken, so
+    -- a second identical @run up@ rewrites and restarts nothing.
     }
 
 defaultUnitOptions :: UnitOptions
@@ -226,7 +227,7 @@ systemdMicroDNSWith r opts arg = packagesKept $
   where
     watching
         | opts.unit_fresh = Systemd.systemdServiceWatchingFresh Systemd.KeyedDigest
-        | otherwise = Systemd.systemdServiceWatchingKeyed
+        | otherwise = Systemd.systemdServiceWatchingAfter Systemd.KeyedDigest
 
     watched :: [FilePath]
     watched =

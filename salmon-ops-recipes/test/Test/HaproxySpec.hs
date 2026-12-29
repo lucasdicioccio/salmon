@@ -29,11 +29,12 @@ import Test.Tasty.QuickCheck (testProperty)
 import qualified Salmon.Builtin.Nodes.Filesystem as FS
 import qualified Salmon.Builtin.Nodes.Haproxy as Haproxy
 import qualified Salmon.Builtin.Nodes.Systemd as Systemd
-import Salmon.Builtin.Extension (Extension (..), Op, deps, evalDeps, ignoreTrack, op, opAct)
+import Salmon.Builtin.Extension (Extension (..), Op, deps, evalDeps, ignoreTrack, nodeps, op, opAct)
 import Salmon.Op.Actions (Act (..))
 import qualified Salmon.Op.Dag as Dag
 import Salmon.Op.OpGraph (OpGraph (..))
-import Salmon.Op.Ref (Ref)
+import Salmon.Op.Ref (Ref, mkRef)
+import Salmon.Op.Track (Track (..))
 import Salmon.Reporter (silent)
 import Test.Harness (runUp)
 import Test.SystemdSpec (authoredServiceNotes)
@@ -181,6 +182,14 @@ tests =
             ok <- runUp (Haproxy.configFiles cfg{Haproxy.haproxy_config_dir = "/nonexistent-salmon-test", Haproxy.haproxy_members = []})
             assertBool "the pass reported a failure" (not ok)
         , testGroup "a second identical apply restarts nothing (feature d4c22539)" secondApplyTests
+        , testProperty "haproxy.cfg waits for HAProxy's install (dpkg stops at a prompt over a file that is there), and nothing else changes" $
+            forAll genConfig $ \c ->
+                let install = op "install-haproxy" nodeps $ \x -> x{ref = mkRef "install-haproxy" ()}
+                    dag = Dag.foldDag Dag.sameRepresentative (evalDeps (Haproxy.setup silent ignoreTrack (Track (const install)) c))
+                    said :: Op -> [(Ref, Text.Text, [Text.Text])]
+                    said o = [(a.extension.ref, a.extension.help, a.extension.notes) | a <- Map.elems (Dag.dagNodes (Dag.foldDag Dag.sameRepresentative (evalDeps o))), a.shorthand /= "install-haproxy"]
+                 in counterexample "haproxy.cfg can be written before the package is installed" (mkRef "install-haproxy" () `elem` Dag.dependenciesOf dag (mkRef "file-contents" (Haproxy.configPath c)))
+                        .&&. said (Haproxy.configFiles c) === said (Haproxy.configFilesAfter [install] c)
         ]
 
 {- | The unit file carries a digest of @haproxy.cfg@, so one written before
@@ -240,13 +249,13 @@ secondApplyTests =
     genLeftover :: Gen (Maybe String)
     genLeftover = elements [Nothing, Just "", Just "global\n    daemon\n"]
 
-    genConfig :: Gen Haproxy.HaproxyConfig
-    genConfig = do
-        n <- choose (1, 5)
-        hosts <- vectorOf n (listOf1 (elements "abc123.-"))
-        stats <- elements [Nothing, Just ("127.0.0.1", 7000)]
-        dir <- ("/etc/" <>) <$> listOf1 (elements "abcxyz-")
-        pure (Haproxy.patroniRouter [member ("pg-" <> Text.pack (show i)) (Text.pack h) | (i, h) <- zip [1 :: Int ..] hosts]){Haproxy.haproxy_config_dir = dir, Haproxy.haproxy_stats = stats}
+genConfig :: Gen Haproxy.HaproxyConfig
+genConfig = do
+    n <- choose (1, 5)
+    hosts <- vectorOf n (listOf1 (elements "abc123.-"))
+    stats <- elements [Nothing, Just ("127.0.0.1", 7000)]
+    dir <- ("/etc/" <>) <$> listOf1 (elements "abcxyz-")
+    pure (Haproxy.patroniRouter [member ("pg-" <> Text.pack (show i)) (Text.pack h) | (i, h) <- zip [1 :: Int ..] hosts]){Haproxy.haproxy_config_dir = dir, Haproxy.haproxy_stats = stats}
 
 member :: Text.Text -> Text.Text -> Haproxy.Member
 member name host = Haproxy.Member name host 5432 8008

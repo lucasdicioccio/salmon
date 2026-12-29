@@ -196,6 +196,29 @@ systemdServiceWatchingFresh ::
 systemdServiceWatchingFresh digest watched r systemctl t cfg =
     authoredService (unitFileNodeStanding digest watched [run t cfg] cfg) (checkServiceFresh cfg) r systemctl t cfg
 
+{- | 'systemdServiceWatchingWith' with the first miss of
+'systemdServiceWatchingFresh' left as it is and the second one gone: the unit
+file node stands on the 'Track'', so the digest in it is of the files this pass
+wrote. Without that edge the first @run up@ digests what was there before
+(nothing, or a package's own file), and a second identical one writes the unit
+again and restarts the service.
+
+For the declarations that were on 'systemdServiceWatchingWith': the same nodes,
+refs, @help@, @notes@ and bytes, the same check ('checkService', so no systemd
+version is asked for), one edge more. As there, a 'Track'' that stands on the
+unit file itself would be a cycle.
+-}
+systemdServiceWatchingAfter ::
+    WatchDigest ->
+    [FilePath] ->
+    Reporter Report ->
+    Track' (Binary "systemctl") ->
+    Track' Config ->
+    Config ->
+    Op
+systemdServiceWatchingAfter digest watched r systemctl t cfg =
+    authoredService (unitFileNodeStanding digest watched [run t cfg] cfg) (checkService cfg) r systemctl t cfg
+
 {- | 'systemdService' for a unit that must be restarted when one of these
 files changes, with nothing about their contents written anywhere: the unit
 file is what 'systemdService' writes, and the check compares the files'

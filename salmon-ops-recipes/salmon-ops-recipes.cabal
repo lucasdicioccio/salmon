@@ -296,6 +296,7 @@ test-suite salmon-ops-recipes-test
                     , Test.KitchenSinkRefreshSpec
                     , Test.ServeApi
                     , Test.ServeApiSpec
+                    , Test.ServiceOrder
                     , Test.TerraformStateSpec
                     , Test.PgVectorSpec
                     , Test.PgVectorDemoSpec

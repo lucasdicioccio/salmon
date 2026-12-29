@@ -318,8 +318,9 @@ systemdKitchenSink r setup = packagesKept $
     -- kitchen-sink loads every stanza's cert and key once, at start: watch
     -- them so a renewed ACME cert restarts the service instead of the old one
     -- being served until it expires. Keyed, because the keys must not have a
-    -- plain digest in a world-readable unit file.
-    Systemd.systemdServiceWatchingKeyed watchedTlsFiles (contramap SetupSystemd r) Debian.systemctl trackConfig systemdConfig
+    -- plain digest in a world-readable unit file. The unit file stands on them:
+    -- its digest is of what this pass wrote.
+    Systemd.systemdServiceWatchingAfter Systemd.KeyedDigest watchedTlsFiles (contramap SetupSystemd r) Debian.systemctl trackConfig systemdConfig
   where
     watchedTlsFiles :: [FilePath]
     watchedTlsFiles =

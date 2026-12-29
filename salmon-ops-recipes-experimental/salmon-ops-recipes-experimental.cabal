@@ -122,6 +122,8 @@ test-suite salmon-ops-recipes-experimental-test
                     , Test.TunnelKitJoinEdgeSpec
                     , Test.TunnelKitJoinEdgeServeSpec
                     , Test.KitchenSinkEdgeSpec
+                    , Test.KitchenSinkMultiSitesSpec
+                    , Test.ServiceOrder
                     , Test.PublicSitesSpec
                     , Test.TunnelledAppSpec
                     , Test.SiteRebuildSpec
