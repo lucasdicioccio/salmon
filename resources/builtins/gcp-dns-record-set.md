@@ -41,4 +41,6 @@ The card is in [`Salmon.Builtin.Cards.Gcp`](../../salmon-ops/src/Salmon/Builtin/
 
 ## Notes
 
+Where others may have data at the same name and type (texts at a domain's own name), use `Dns.sharedRecordSet`: it refuses what nobody declared, and its `down` removes only its own.
+
 A record set has no console page of its own, so the card links to its zone. Every GCP card links to the resource's Cloud console page, built from the declaration's public names. Those console links have not been followed against a real project.
