@@ -790,6 +790,9 @@ normalize vm =
         , "rm -f /etc/systemd/system/patroni.service /etc/systemd/system/pgbouncer.service /etc/systemd/system/haproxy.service /etc/systemd/system/salmon-app-*.service;"
         , "rm -rf /etc/patroni /etc/salmon /opt/rundir/app-instance /root/tmp /run/ledger-writer /run/app-secrets " <> etcdDataDir <> ";"
         , "rm -f /etc/postgresql-common/createcluster.d/salmon-patroni.conf /etc/nginx/conf.d/*;"
+        , -- not the haproxy.cfg an earlier run wrote: with it there, a unit file written before haproxy.cfg
+          -- has the right digest by luck, and (c) cannot see that (feature d4c22539)
+          "if [ -d /etc/haproxy ]; then echo '# not written by salmon' > /etc/haproxy/haproxy.cfg; fi;"
         , "systemctl daemon-reload;"
         , "systemctl stop pgbouncer 2>/dev/null; true"
         ]

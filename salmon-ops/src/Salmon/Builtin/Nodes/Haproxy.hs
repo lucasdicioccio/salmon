@@ -36,7 +36,7 @@ address and two ports, since the router usually runs on a machine that is not
 a member at all.
 
 What a change to the configuration does is a __restart__ (the file is one of
-'Systemd.systemdServiceWatching'\'s watched files), which drops the
+'Systemd.systemdServiceWatchingFresh'\'s watched files), which drops the
 connections in flight. That is the price of adding or removing a member, and
 only of that: the leader moving is never a configuration change.
 -}
@@ -377,14 +377,27 @@ configFiles cfg = case validate cfg of
 The unit is salmon's own, written to @\/etc\/systemd\/system@ where it takes
 precedence over the one the Debian package ships, for the same reason
 'Salmon.Builtin.Nodes.PgBouncer.setup' writes one: the config file is a
-watched file of 'Systemd.systemdServiceWatching', so a changed member list
+watched file of 'Systemd.systemdServiceWatchingFresh', so a changed member list
 reaches the running process (by a restart) instead of sitting on disk. The
 process runs in the foreground in master-worker mode (@-W -db@) as
 'haproxy_user', with no chroot and no privilege drop of its own.
 -}
 setup :: Reporter Systemd.Report -> Track' (Binary "systemctl") -> Track' (Binary "haproxy") -> HaproxyConfig -> Op
-setup r systemctl haproxyBin cfg =
-    Systemd.systemdServiceWatching [configPath cfg] r systemctl trackConfig (systemdConfig cfg)
+setup r systemctl haproxyBin cfg = setupUnit (systemdConfig cfg) r systemctl haproxyBin cfg
+
+{- | 'setup' for a given unit.
+
+The unit is 'Systemd.systemdServiceWatchingFresh' (feature d4c22539): its file
+stands on @haproxy.cfg@, so the digest in it is of the configuration this pass
+wrote. 'Systemd.systemdServiceWatching' leaves the two unordered, and the unit
+was written first: on a new box it had the digest of the package's own
+@haproxy.cfg@, so the /second/ identical @run up@ wrote it again and restarted
+HAProxy, and a changed member list was served one @run up@ late. Same nodes,
+refs, @help@, @notes@ and bytes; one edge more. Needs systemd 248 or later.
+-}
+setupUnit :: Systemd.Config -> Reporter Systemd.Report -> Track' (Binary "systemctl") -> Track' (Binary "haproxy") -> HaproxyConfig -> Op
+setupUnit unitCfg r systemctl haproxyBin cfg =
+    Systemd.systemdServiceWatchingFresh Systemd.PlainDigest [configPath cfg] r systemctl trackConfig unitCfg
   where
     trackConfig :: Track' Systemd.Config
     trackConfig = Track $ \_ -> op "haproxy-setup" (deps [configFiles cfg, justInstall haproxyBin]) id
