@@ -19,6 +19,11 @@
   port and a changed key file are noticed, and under `run serve` repaired; before, such an interface stayed without a key until the
   next `run up`. Declarations render what they did. `up` now refuses a key file that is there and holds no key: `wg` quoted a malformed
   one in its error message, and took the key away from the interface for an empty one. New: `checkServerVia`, `serverVerdict`.
+* `Nodes.Postfix` (new): Postfix from the distribution with settings that name their owner; a `main.cf` of anybody else, or another
+  mail server, is refused. A login at a relay, from a file, in no report. `down` keeps the queue.
+* `Nodes.DnsAnswers` (new): asks DNS for declared TXT and CNAME records, waits for them, and names those that are missing or differ.
+* `Gcp.CloudDns.sharedRecordSet` (new): a record set where others may have data too. What nobody declared is refused and shown, never
+  dropped, and `down` takes out only its own. `recordSet` is unchanged.
 * **`LlamaServer`: a key file with no key in it no longer opens the server to everybody.** `llama-server` given an empty key file (or
   blank lines, or comments only) asks nobody for a key and says nothing. With `lsApiKeyFile` the server is now started through a look
   at the file, at every start: without a key it does not start, and the journal says why and names the file, not what is in it. `run

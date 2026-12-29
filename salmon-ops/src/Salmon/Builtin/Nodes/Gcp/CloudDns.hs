@@ -36,6 +36,10 @@ module Salmon.Builtin.Nodes.Gcp.CloudDns (
     RecordSet (..),
     recordSet,
     resolvedRecordSet,
+    sharedRecordSet,
+    Shared (..),
+    sharedData,
+    leftOnDown,
     recordSetProblems,
     RecordDescription (..),
     parseRecordDescribe,
@@ -339,6 +343,112 @@ recordSetNode r gcloudTrack rs0 resolve noteLines =
             (code, _out) <- describeRecord rs
             let cmd = recordUpCommand rs code
             Binary.untrackedExec cloudDnsCommand cmd "" (rFor cmd)
+
+-- | What else is known to be, or to have been, at a record set's name and type.
+data Shared = Shared
+    { sharedOthers :: [Text]
+    -- ^ somebody else's data, which stays: a proof of ownership, for one
+    , sharedReplaces :: [Text]
+    -- ^ data that may go: what this declaration held before a change
+    }
+    deriving (Eq, Show)
+
+{- | 'recordSet' for a name that others write to as well, such as a domain's own
+TXT records. Cloud DNS can only replace the whole set, so data that is there
+and declared nowhere is never dropped: @check@ and @up@ refuse and show it.
+It is then declared as one of 'sharedOthers' or 'sharedReplaces'.
+
+@down@ takes 'recordData' out and leaves the rest, declared or not.
+
+gcloud has no "only if unchanged": data that somebody adds between the
+reading and the writing, a second or two, is lost.
+-}
+sharedRecordSet :: Reporter Report -> Track' (Binary "gcloud") -> RecordSet -> Shared -> Op
+sharedRecordSet r gcloudTrack ours shared = amendNode guarded (recordSet r gcloudTrack whole)
+  where
+    whole = ours{recordData = ours.recordData <> filter (`notElem` ours.recordData) shared.sharedOthers}
+    label = Text.unwords [renderRecordType ours.recordType, fqdn ours.recordName]
+
+    guarded :: Extension -> Extension
+    guarded ext =
+        ext
+            { notes =
+                ext.notes
+                    <> ["stays: " <> t | t <- shared.sharedOthers]
+                    <> ["may be replaced: " <> t | t <- shared.sharedReplaces]
+                    <> ["refuses to drop anything else that is there"]
+            , check = do
+                live <- readLive
+                case live of
+                    There rd | Left why <- sharedData ours shared rd.describedRrdatas -> pure (Failure (label <> ": " <> why))
+                    Unreadable -> pure Unknown
+                    _ -> ext.check
+            , up = do
+                live <- readLive
+                case live of
+                    There rd -> either (refuse . ((label <> ": ") <>)) (const ext.up) (sharedData ours shared rd.describedRrdatas)
+                    Unreadable -> refuse (label <> ": what is there could not be read, so it is not replaced")
+                    -- should it be there after all, gcloud refuses to create it
+                    NotThere -> write (RecordSetsCreate whole)
+            , down = do
+                live <- readLive
+                case live of
+                    NotThere -> pure ()
+                    Unreadable -> refuse (label <> ": what is there could not be read, so it is left")
+                    There rd
+                        | rest == rd.describedRrdatas -> pure ()
+                        | null rest -> write (RecordSetsDelete ours)
+                        | any (not . survives) rest -> refuse (label <> ": holds a text that is not plain ASCII, which would not survive being written again. Nothing was changed: take this declaration's out by hand")
+                        | otherwise -> write (RecordSetsUpdate ours{recordTtl = rd.describedTtl, recordData = map (normalizeRdata ours.recordType) rest})
+                      where
+                        rest = leftOnDown ours rd.describedRrdatas
+            }
+
+    write cmd = case recordSetProblems whole of
+        [] -> Binary.untrackedExec cloudDnsCommand cmd "" (contramap (RunCloudDnsCommand cmd) r)
+        problems -> refuse (problemText whole problems)
+    refuse = throwIO . userError . Text.unpack
+
+    readLive :: IO Live
+    readLive = do
+        (code, out) <- describeRecord ours
+        pure $ case (code, parseRecordDescribe out) of
+            (ExitFailure _, _) -> NotThere
+            (ExitSuccess, Right rd) -> There rd
+            (ExitSuccess, Left _) -> Unreadable
+
+data Live = NotThere | Unreadable | There RecordDescription
+
+{- | The data to write over the record data Cloud DNS reports, or why not: it
+has some that no field of the declaration speaks of.
+-}
+sharedData :: RecordSet -> Shared -> [Text] -> Either Text [Text]
+sharedData ours shared live = case [t | raw <- live, let t = normalizeRdata ours.recordType raw, t `notElem` known || not (survives raw)] of
+    [] -> Right (map wanted ours.recordData <> [t | t <- map wanted shared.sharedOthers, t `notElem` map wanted ours.recordData])
+    unknown ->
+        Left . Text.unwords $
+            [ "there is already"
+            , quoted unknown <> ","
+            , "which is not declared and would be lost for"
+            , quoted (map wanted ours.recordData) <> "."
+            , "Nothing was changed: declare it as another's text, to stay, or as one to replace"
+            ]
+  where
+    wanted = normalizeDatum ours.recordType
+    known = map wanted (ours.recordData <> shared.sharedOthers <> shared.sharedReplaces)
+    quoted = Text.intercalate " and " . map (\t -> "\"" <> t <> "\"")
+
+-- | Bytes outside ASCII are reported as @\\DDD@, which 'txtContent' does not read.
+survives :: Text -> Bool
+survives = go . Text.unpack
+  where
+    go ('\\' : c : rest) = not (isDigit c) && go rest
+    go (_ : rest) = go rest
+    go [] = True
+
+-- | What 'sharedRecordSet' leaves of the record data Cloud DNS reports: all but its own.
+leftOnDown :: RecordSet -> [Text] -> [Text]
+leftOnDown ours = filter ((`notElem` map (normalizeDatum ours.recordType) ours.recordData) . normalizeRdata ours.recordType)
 
 describeRecord :: RecordSet -> IO (ExitCode, ByteString)
 describeRecord rs = do
