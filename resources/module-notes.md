@@ -597,6 +597,13 @@ Guide: `resources/remote-build.md`. The Haskell half sets the machine up (units,
 - **The agent is a unit of its own**, also in the image's making: started from cloud-init, a package that starts a service waited for the end
   of the boot for ever (`salmon-dev-host` installing qemu). `OOMPolicy=continue`: else systemd stops the agent when the kernel kills a command
   for memory, and the machine sits there without a word. `werror=report`: a full disk is the guest's I/O error; the default freezes the guest.
+- **A full disk is ended by a watcher in `entry-run.sh`** (feature `d475044d`). The guest's disk may grow to the unit's `TemporaryFileSystem=` size; a write
+  beyond it is an I/O error, and then reads of the root file system fail as well: `ls` does not start, neither does `systemctl poweroff`, and
+  the agent's `exit N` cannot be written (its file is on the same file system of the host). So the machine stayed on. The watcher follows the kernel's log from before the run, and on a failed write to `vda` says `disk-full` and `exit 70` over the port and powers
+  off by `/proc/sysrq-trigger`, with nothing but what bash has in itself. The caller hangs up at the first `exit` line, which ends the unit whatever
+  the guest does. It is sent with each request: neither the image nor the host changes. The watcher holds the port, never the agent's
+  stdout, or the agent would wait for it at the end of a good run. **Run**: a command that fills the disk, once without the watcher (still on
+  more than two minutes after the command had failed) and once with it (over in 55 s, exit 70). **Not run**: `vm-image` with a full disk.
 - **`run-machine.sh` is one function called on its last line**: `run up` writes files in place, and bash reads a script as it goes.
 - The programs a run built are linked where `SreBox.GuestFixtures` looks (`debian-trixie`), so the qemu tests send their guests the commit's own.
 
@@ -9409,9 +9416,11 @@ the container suites of `salmon-ops-recipes` and `salmon-apps`; `Patroni control
 without the fix (it stops at step (c)'s verdict, as above; the verdicts after it were not reached) and twice with it (passing: step
 (c) changes nothing).
 **Not run**: a box already in service, upgraded; `run serve`; HAProxy installed by the same `run up` (the guests have the
-package). **Seen while reading, not changed**: `haproxy.cfg` does not wait for the package's install, and Debian's package
-ships that file as a conffile, so a first `run up` on a machine without HAProxy may stop at dpkg's prompt, as
-PgBouncer's did before `configFilesAfter`.
+package).
+**`haproxy.cfg` waits for the package's install** (feature `d475044d`, `configFilesAfter`, as PgBouncer's). Debian's package ships that
+file as a conffile. Tried in a `debian:trixie` container without the edge's order: with the file written first, `apt-get install haproxy`
+stops at dpkg's prompt ("end of file on stdin at conffile prompt") and the package stays unpacked, not configured; with the
+package first it installs. An edge only, in `setup` and `setupUnit`; `configFiles` itself is as it was. Property in `Test.HaproxySpec`.
 **After a partition the `Primary` listener has no server for about 10s, and never two** (feature `65d24b54`,
 `Test/PatroniHaproxyPartitionSpec.hs`; this replaces an earlier inference, made on PR 397 from `/patroni`'s timings,
 that both members could pass `/primary` at once). Patroni 4.0.7's `/primary` (and `/leader`) answers 200 only while
@@ -11223,11 +11232,16 @@ bouncer, keyed; feature `27f85646`)**: on three qemu guests a fresh `salmon-cont
 `pgbouncer.service` with a watch line taken before the ini and userlist existed, and the second `run up` rewrote it
 and restarted PgBouncer (one client write failed); after the move the second `run up` skipped every bouncer node
 and restarted nothing ("`Test.PatroniControlPlaneVmsSpec`"). `SreBox.AppInstance` used it from the start.
-**`Haproxy` moved too (feature `d4c22539`)**, for the same defect. **Who still has the lag** (read, not run): the callers whose own
-`Track'` writes a watched file and that are not on this variant, `Etcd.etcdMember`/`etcdJoinMember` (`mo_fresh_unit` is
-off by default; the control plane sets it), `Nginx.Edge.setup` (`setupFresh` exists), `SreBox.MicroDNS` without
-`unit_fresh`, `KitchenSinkEdge.setup` and `KitchenSinkMultiSites`. `Patroni` does not: the one file it watches, the
-credentials, is written by somebody else before the apply, and its unit did not change between two applies on the guests.
+**`Haproxy` moved too (feature `d4c22539`)**, for the same defect. **The others with the lag have the edge alone (feature
+`d475044d`)**: `systemdServiceWatchingAfter` is `systemdServiceWatchingWith` whose unit file stands on the `Track'`, with the check
+as it was, so nothing asks for systemd 248 that did not. On it: `Etcd.etcdMember`/`etcdJoinMember` without `mo_fresh_unit`,
+`Nginx.Edge.setup`, `SreBox.MicroDNS` without `unit_fresh`, `KitchenSinkEdge.setup`, `KitchenSinkMultiSites`. Same nodes and bytes;
+a machine whose unit still has the early digest (applied once since its last change) is restarted once by the next `run up`, as it would
+have been before. `Patroni` is not one of them: the one file it watches, the credentials, is written by somebody else before the apply,
+and its unit did not change between two applies on the guests. **Run** for these: two passes of each one's own graph through the real
+driver, with and without `Gather`, over a model of the files (`Test.ServiceOrder`; the paths are under `/etc`), and four real passes of
+`systemdServiceWatchingAfter` with a user's systemd (`Test.SystemdSpec`). **Not run**: any of the five programs themselves,
+an upgrade of a machine in service.
 Unchanged: `Patroni`, `Etcd` (plain), `SreBox.MicroDNS`, `KitchenSinkMultiSites`, `KitchenSinkEdge` (keyed), and
 `SreBox.TunnelEdge` keeps its `restartWhenStale` guards (moving its two units would make them redundant; a decision
 each). **Run:** Layer 0 (`Test/SystemdSpec.hs`, "systemdServiceWatchingFresh: …": verdicts, same representatives as
@@ -12039,8 +12053,9 @@ its `main`; the released 0.3.0.0 has no TCP and no bind flags).
   while anything but microdns holds the address or a wildcard. IPv4 only.
 - **The API is on 127.0.0.1**: `GET /registrations` answers without the HMAC, so it must not be public. Secret and
   self-signed certificate are made under the state directory (`0700`; the secret `0600`, and so is the service's copy).
-- **`unit_fresh` is what makes a second `run up` change nothing**: with the plain watching unit the digest is taken
-  before the files are copied, so the first pass writes one unit and the second another, with a restart.
+- **`unit_fresh`** watches the binary too and compares the unit file's time with the service's start. A second `run up`
+  changes nothing without it either, since the plain unit file stands on the copied files (feature `d475044d`; before, the
+  first pass wrote one unit and the second another, with a restart).
 - **The drop-in** (`Wants=network-online.target`, no start limit, `RestartSec=2`, `MemoryMax=1G`): binding an address
   DHCP has not given yet fails, and systemd's default limit gives up after five quick failures; microdns keeps a metric
   per asked name, so strangers' queries grow its memory.
@@ -12428,7 +12443,18 @@ curl requests are `Nodes/LlamaServer.hs`'s, whose embedding server renders what 
 **The key.** `llama-server` with a key file that has no key in it (empty, or comments only) **answers everybody**, and says nothing.
 So `usableKeys` refuses such a file before the service is touched, and `llmCheck` wants a 401 without a key. A trailing space or `\r` is part
 of the key for the server: refused as well. The key reaches the service by `LoadCredential=`; a changed file restarts it, by time, no digest.
-The embedding server has neither protection: `lsApiKeyFile` with an empty file is an open server.
+That was only on `run up`: a file emptied since opened the server at its next start (a boot, a crash). The drop-in's `ExecStartPre=` now asks
+`LlamaServer.keyGuard` at every start (feature `d475044d`), of the credential, which is what the server reads.
+
+**The embedding server** (`LlamaServer`, `lsApiKeyFile`) had neither protection. With a key file, both run modes start a shell that runs `keyGuard`
+and then becomes the server (`serverCommand`); a file with no key, or that cannot be read, starts nothing: exit 78, and the reason with the path
+in the journal. `keyGuard` and `firstKey` are the same question twice, in shell and in Haskell (a property holds them together). They
+are stricter than the server in one thing: a line of spaces only is a key for it, one nobody can send, and no key here. In the systemd
+mode the node `llama-server-key` refuses the file before the service is touched, so a server that runs goes on; **one that an
+older version started open stays open until there is a key and `run up`**. The check and `llamaEmbed` use the first real key, not
+the first line. Without a key file nothing renders differently (hash in `Test.LlamaServerSpec`). **Run**: the declared command over random files;
+both declared units under a user's systemd with a stand-in server that reads its key file as `llama-server` does (`Llm`'s without
+its hardening and account). **Not run**: `llama-server` itself, system scope.
 
 **Memory.**
 - `--load-mode none`: with the default, a mapped file, pages of a model over `MemoryMax=` are dropped and read again for ever.

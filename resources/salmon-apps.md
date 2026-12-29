@@ -671,7 +671,8 @@ and `"endpoint": "local", "model": "granite-4.2-3b"` in an agent, in its
   (b13368) for x86-64. The one before stays in `/usr/local/lib/salmon-llm/main`.
 - **Two models**: another file with another `"name"` and `port`.
 - **It does not start**: `journalctl -u salmon-llm-main`. After three failed starts
-  systemd stops trying, until the next `run up`.
+  systemd stops trying, until the next `run up`. `no key can be read in ...`: the key
+  file is empty, and without a key the server would answer everybody.
 - **`run down`** removes the service and llama.cpp. The model, the account, the key
   and the Debian packages stay.
 

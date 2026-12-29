@@ -107,6 +107,8 @@ The exit code, the summary, the log and the list of what is left out are the sam
   (`SALMON_TEST_VMS=1`; nested KVM). All of them take two and a half hours more: name the ones wanted with `-p`.
   Those that boot `salmon-init` want `--init-tests` too, [see below](#what-boots-salmon-init).
 - **Its size is set there**, not by the caller: 4 processors, 10 GB of memory, 9 GB of disk for what the run writes, four hours. `--cpus`, `--memory` and `--store` are refused with `--vm`.
+- **A full disk ends the run.** More than those 9 GB: the machine goes at once, the script exits with 70 and the summary says `THE DISK OF THE
+  VIRTUAL MACHINE WAS FULL`. What the log has until then is no result.
 - **Its end is the caller's end.** Ctrl-C, a killed script, a killed `ssh`: the machine is gone within seconds. A caller that goes silent (a lost
   network, a laptop asleep) loses it after two minutes.
 
