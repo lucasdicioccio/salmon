@@ -52,8 +52,8 @@ The machine is named by the environment, or by the shell file ~/.config/salmon/r
   SALMON_REMOTE_BUILD_SSH_OPTS="-i KEY -o IdentitiesOnly=yes ..."    (split on spaces)
 
 Exit code: that of the build or tests (0: all that ran there passed). Else 64 bad arguments,
-65 uncommitted changes, 69 no podman or no image there, 70 the virtual machine did not work,
-74 the run was cut short, 75 the store or every virtual machine is in use, 130 interrupted.
+65 uncommitted changes, 69 no podman or no image there, 70 the virtual machine did not work or its
+disk was full, 74 the run was cut short, 75 the store or every virtual machine is in use, 130 interrupted.
 USAGE
 }
 
@@ -72,7 +72,8 @@ summary() { # summary LOG
       else if ($3 == "pattern") pattern = substr($0, index($0, " pattern ") + 9)
       else if ($3 == "stage") { at = $4; if (at ~ /^test:/) { suite = substr(at, 6); suites[++nsuites] = suite } }
       else if ($3 == "done") { times[++ntimes] = sprintf("%-32s %8s%s", $4, secs($6), $5 == 0 ? "" : "   FAILED (exit " $5 ")"); at = "" }
-      else if ($3 == "exit") code = $4
+      else if ($3 == "disk-full") full = 1
+      else if ($3 == "exit" && code == "") code = $4
       next
     }
     at !~ /^test:/ { next }
@@ -98,6 +99,7 @@ summary() { # summary LOG
     END {
       print "commit " commit
       if (code == "") print "CUT SHORT: the run did not reach its end; nothing below is a result."
+      if (full) print "THE DISK OF THE VIRTUAL MACHINE WAS FULL: the run was ended there; nothing below is a result."
       for (i = 1; i <= nsuites; i++) {
         s = suites[i]
         if (!(s in total)) { print s ": NO RESULT, the suite did not reach its end"; continue }
@@ -297,7 +299,7 @@ run_build() {
   kill "$feed_pid" 2>/dev/null
 
   if [ -n "$VM" ]; then
-    code=$(sed -n "s/^@@remote-build $RUN exit \([0-9][0-9]*\)\$/\1/p" "$log" | tail -n 1)
+    code=$(sed -n "s/^@@remote-build $RUN exit \([0-9][0-9]*\)\$/\1/p" "$log" | head -n 1)
     if line=$(grep '^@@vm refused ' "$log"); then
       tail -n 12 "$log" | grep -v '^@@' >&2
       read -r _ _ code line <<<"$line"
