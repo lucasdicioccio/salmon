@@ -47,6 +47,11 @@ seconds to load and @systemctl restart@ returns at once).
 Loopback by default. The key is read from a file and never appears in argv
 (nor in the @curl@ that checks the server: its configuration goes to @curl@
 on stdin). A unix socket path is an option for owner-only access.
+
+@llama-server@ given a key file with no key in it (empty, blank lines,
+comments) says nothing and __asks nobody for one__. So with 'lsApiKeyFile' the
+server is started through 'keyGuard', at every start and in both run modes:
+such a file, or one that cannot be read, starts nothing and says why.
 -}
 module Salmon.Builtin.Nodes.LlamaServer (
     LlamaRelease (..),
@@ -60,12 +65,18 @@ module Salmon.Builtin.Nodes.LlamaServer (
     LlamaServer (..),
     defaultLlamaServer,
     serverArgs,
+    serverCommand,
     serverUnit,
     llamaServerDaemon,
     llamaServerSystemd,
     llamaReady,
     llamaCheck,
     llamaEmbed,
+
+    -- * A key file with no key in it
+    keyGuard,
+    firstKey,
+    keyInFile,
 
     -- * Pieces, exposed for tests
     interpretHealth,
@@ -81,13 +92,15 @@ module Salmon.Builtin.Nodes.LlamaServer (
 ) where
 
 import Control.Concurrent (threadDelay)
-import Control.Exception (throwIO)
+import Control.Exception (IOException, throwIO, try)
 import Control.Monad (unless, when)
 import qualified Crypto.Hash.SHA256 as SHA256
 import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.KeyMap as KeyMap
 import qualified Data.ByteString as ByteString
+import qualified Data.ByteString.Char8 as C8
 import qualified Data.ByteString.Lazy as LByteString
+import Data.List (find)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
@@ -256,7 +269,8 @@ data LlamaServer = LlamaServer
     , lsPooling :: Pooling
     , lsListen :: Listen
     , lsApiKeyFile :: Maybe FilePath
-    -- ^ keys, one per line; also what the check authenticates with
+    -- ^ keys, one per line; also what the check authenticates with. A file
+    -- with no key in it starts no server ('keyGuard').
     , lsContext :: Maybe Int
     , lsThreads :: Maybe Int
     , lsUser :: Text
@@ -282,6 +296,44 @@ serverArgs s =
         , maybe [] (\n -> ["-c", tshow n]) s.lsContext
         , maybe [] (\n -> ["-t", tshow n]) s.lsThreads
         ]
+
+{- | What is started: the program and its arguments. With a key file, a shell
+that runs 'keyGuard' and then becomes the server (@exec@), so the process, its
+signals and its exit code are the server's. Without one, the server itself.
+-}
+serverCommand :: LlamaServer -> (FilePath, [Text])
+serverCommand s = case s.lsApiKeyFile of
+    Nothing -> (binary, serverArgs s)
+    Just f -> ("/bin/sh", ["-c", keyGuard <> "; shift 2; exec \"$@\"", "sh", Text.pack f, Text.pack f, Text.pack binary] <> serverArgs s)
+  where
+    binary = llamaBinary s.lsRelease
+
+-------------------------------------------------------------------------------
+
+{- | A line of shell that ends the script, with the reason on stderr, unless the
+file @$1@ has a key in it; @$2@ is the path to name (the file as its owner knows
+it). What is in the file is never said. It refuses when it cannot tell. The
+same question as 'firstKey'.
+
+A line counts when @llama-server@ takes it for a key (not empty, no @#@ first)
+and when it is not blank: a key of spaces is one that nobody can send.
+-}
+keyGuard :: Text
+keyGuard = "LC_ALL=C grep -aEq '^[^#[:space:]]|^[[:space:]]+[^[:space:]]' \"$1\" || { echo \"not started: no key can be read in $2, and the server would answer everybody\" >&2; exit 78; }"
+
+-- | The first key of a key file's bytes, without the space around it.
+firstKey :: ByteString.ByteString -> Maybe Text
+firstKey = fmap (Text.strip . decode) . find isKey . C8.lines
+  where
+    isKey line = not ("#" `ByteString.isPrefixOf` line) && C8.any (`notElem` (" \t\v\f\r" :: String)) line
+
+-- | 'firstKey' of a file, or what is wrong with the file, without what is in it.
+keyInFile :: FilePath -> IO (Either Text Text)
+keyInFile path = do
+    got <- try (ByteString.readFile path) :: IO (Either IOException ByteString.ByteString)
+    pure $ case got of
+        Left _ -> Left ("the key file " <> Text.pack path <> " cannot be read")
+        Right bytes -> maybe (Left ("the key file " <> Text.pack path <> " has no key in it: the server would answer everybody")) Right (firstKey bytes)
 
 -- | Set when the dimension is beyond what pgvector indexes.
 dimensionNote :: Int -> Maybe Text
@@ -312,10 +364,16 @@ llamaServerDaemon r s =
             , down = pure ()
             }
   where
-    d = Daemon.defaultDaemon ("llama-server-" <> s.lsName) (proc (llamaBinary s.lsRelease) (Text.unpack <$> serverArgs s))
+    d = Daemon.defaultDaemon ("llama-server-" <> s.lsName) (proc command (map Text.unpack arguments))
+    (command, arguments) = serverCommand s
 
 {- | A systemd unit that keeps it, then 'llamaReady' on top: depend on the
 returned node to depend on a server that produces vectors.
+
+With a key file, one node more: it refuses a file with no key in it before the
+service is touched. A server that runs goes on as it is; if it was started on
+such a file by a version without 'keyGuard', it goes on __open__ until there is
+a key and this is applied again.
 -}
 llamaServerSystemd :: Reporter Systemd.Report -> Track' (Binary "systemctl") -> LlamaServer -> Op
 llamaServerSystemd r systemctl s =
@@ -323,8 +381,19 @@ llamaServerSystemd r systemctl s =
   where
     trackConfig :: Track' Systemd.Config
     trackConfig = Track $ \_ ->
-        op "llama-server-prerequisites" (deps [llamaInstall s.lsRelease, llamaModel s.lsModel]) $ \actions ->
+        op "llama-server-prerequisites" (deps ([llamaInstall s.lsRelease, llamaModel s.lsModel] <> [llamaKey s f | Just f <- [s.lsApiKeyFile]])) $ \actions ->
             actions{ref = mkRef "llama-server-prerequisites" s.lsName}
+
+llamaKey :: LlamaServer -> FilePath -> Op
+llamaKey s f =
+    op "llama-server-key" nodeps $ \actions ->
+        actions
+            { help = "the key file of llama-server " <> s.lsName <> " has a key"
+            , notes = ["at " <> Text.pack f <> ", made and kept by somebody else"]
+            , ref = mkRef "llama-server-key" s.lsName
+            , check = either Failure (const Success) <$> keyInFile f
+            , up = either (ioError . userError . Text.unpack) (const (pure ())) =<< keyInFile f
+            }
 
 -- | The unit 'llamaServerSystemd' installs.
 serverUnit :: LlamaServer -> Systemd.Config
@@ -339,13 +408,18 @@ serverUnit s =
             s.lsUser
             s.lsUser
             "077"
-            (Systemd.Start (llamaBinary s.lsRelease) (serverArgs s))
+            (Systemd.Start command arguments)
             Systemd.OnFailure
             Systemd.Process
             (llamaInstallDir s.lsRelease)
             Systemd.noHardening
         )
         (Systemd.Install "multi-user.target")
+  where
+    -- systemd reads a $ as a variable of its own, also within quotes
+    (command, arguments) = case serverCommand s of
+        (shell, "-c" : script : rest) -> (shell, "-c" : Text.replace "$" "$$" script : rest)
+        other -> other
 
 {- | Waits (up to this many seconds) for 'llamaCheck' to pass. For after
 something that starts the server and returns before it can answer.
@@ -372,11 +446,14 @@ llamaReady s seconds =
 -------------------------------------------------------------------------------
 
 {- | @GET \/health@, then embed a fixed string and compare the vector's length
-with the declared dimension.
+with the declared dimension. A key file with no key in it is a 'Failure',
+whatever answers.
 -}
 llamaCheck :: LlamaServer -> IO CheckResult
-llamaCheck s = do
-    key <- traverse readKey s.lsApiKeyFile
+llamaCheck s = traverse keyInFile s.lsApiKeyFile >>= either (pure . Failure) (checkWith s) . sequence
+
+checkWith :: LlamaServer -> Maybe Text -> IO CheckResult
+checkWith s key = do
     (hcode, hout, _) <- curl (curlConfig s.lsListen "/health" Nothing key)
     let health = interpretHealth hcode (statusOf (decode hout))
     case health of
@@ -387,7 +464,6 @@ llamaCheck s = do
                 ExitFailure _ -> Unknown
         other -> pure other
   where
-    readKey f = Text.strip . Text.takeWhile (/= '\n') . decode <$> ByteString.readFile f
     curl cfg = readCreateProcessWithExitCode (proc "curl" curlBase) (Text.encodeUtf8 cfg)
 
 {- | The vector of one text, from a running server, or why there is none: what
@@ -397,16 +473,16 @@ so neither is on a command line. A vector of another width than
 'lsDimension' is refused here rather than at the insert.
 -}
 llamaEmbed :: LlamaServer -> Text -> IO (Either Text [Double])
-llamaEmbed s text = do
-    key <- traverse readKey s.lsApiKeyFile
+llamaEmbed s text = traverse keyInFile s.lsApiKeyFile >>= either (pure . Left) (embedWith s text) . sequence
+
+embedWith :: LlamaServer -> Text -> Maybe Text -> IO (Either Text [Double])
+embedWith s text key = do
     (code, out, err) <- readCreateProcessWithExitCode (proc "curl" curlBase) (Text.encodeUtf8 (curlConfig s.lsListen "/v1/embeddings" (Just (embeddingRequest text)) key))
     pure $ case code of
         ExitFailure n -> Left ("curl exited with " <> tshow n <> ": " <> Text.take 300 (Text.strip (decode err)))
         ExitSuccess -> case splitStatus (decode out) of
             (body, 200) -> parseEmbedding s.lsDimension body
             (_, status) -> Left ("llama-server answered " <> tshow status)
-  where
-    readKey f = Text.strip . Text.takeWhile (/= '\n') . decode <$> ByteString.readFile f
 
 -- | The JSON body of @POST \/v1\/embeddings@ for one input.
 embeddingRequest :: Text -> Text

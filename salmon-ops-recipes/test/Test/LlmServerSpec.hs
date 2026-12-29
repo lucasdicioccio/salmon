@@ -8,7 +8,7 @@ a model and agents-exe is in the module notes.)
 -}
 module Test.LlmServerSpec (tests) where
 
-import Control.Exception (SomeException, try)
+import Control.Exception (SomeException, finally, try)
 import Control.Monad (forM_)
 import Data.Aeson ((.=))
 import qualified Data.Aeson as Aeson
@@ -17,20 +17,23 @@ import qualified Data.ByteString.Lazy as LByteString
 import Data.Either (isLeft, isRight)
 import Data.Functor.Identity (runIdentity)
 import qualified Data.Map.Strict as Map
+import Data.Maybe (isJust)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
 import qualified Network.HTTP.Types as HTTP
 import qualified Network.Wai as Wai
 import qualified Network.Wai.Handler.Warp as Warp
+import System.Directory (createDirectoryIfMissing, removePathForcibly)
 import System.FilePath ((</>))
 import System.Posix.Files (setFileMode)
 import Test.Tasty (TestTree, testGroup)
-import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
+import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase, testCaseSteps)
 import Test.Tasty.QuickCheck (Gen, choose, counterexample, elements, forAll, frequency, ioProperty, listOf, listOf1, oneof, suchThat, testProperty, vectorOf, (.&&.), (===), (==>))
 
 import Salmon.Actions.UpDown (CheckResult (..))
 import Salmon.Builtin.Extension
+import qualified Salmon.Builtin.Nodes.LlamaServer as Llama
 import qualified Salmon.Builtin.Nodes.Systemd as Systemd
 import Salmon.Op.Actions (Act (..))
 import qualified Salmon.Op.Dag as Dag
@@ -38,7 +41,9 @@ import Salmon.Op.Eval (expand)
 import Salmon.Reporter (silent)
 import qualified SreBox.AgentsExe as Agents
 import SreBox.LlmServer
-import Test.Harness (requireExecutable, withTempDir)
+import Test.Harness (requireExecutable, withTempDir, writeExecutable)
+import Test.LlamaServerSpec (keyFileUnit, standInProgram)
+import Test.SystemdSpec (withFreshServicesNamed, withUserUnits)
 
 digest :: Text
 digest = Text.replicate 64 "a"
@@ -189,6 +194,26 @@ tests =
             r <- try (mapM_ (.extension.up) (extensions bad)) :: IO (Either SomeException ())
             assertBool "" (isLeft r)
         , testCase "the check, over the real curl: keys, context, model, tool calls" checked
+        , testProperty "the unit looks at the file it hands over, at every start, and says the path of the owner's" $ forAll validLlm $ \l ->
+            [w | w <- Text.lines (dropIn l), "ExecStartPre=" `Text.isPrefixOf` w] === ["ExecStartPre=/bin/sh -c " <> Systemd.literalArg Llama.keyGuard <> " sh %d/api-keys " <> Text.pack l.llm_key_file]
+        , testProperty "a file that is taken here is never one the unit refuses" $ forAll (listOf (frequency [(4, notKey), (4, anyKey), (1, elements [" ", "\t", "zq zq"])])) $ \ls ->
+            let bytes = C8.unlines ls in not (isRight (usableKeys bytes)) || isJust (Llama.firstKey bytes)
+        , testCaseSteps "the unit and its drop-in, by a real systemd: an empty file and blank lines answer nobody, a key answers its holder" $ \step ->
+            withUserUnits $ \userUnits -> requireExecutable "python3" $ requireExecutable "curl" $ withFreshServicesNamed ["llm"] userUnits $ \names -> withTempDir $ \dir -> do
+                port <- Warp.testWithApplication (pure (\_ respond -> respond (Wai.responseLBS HTTP.status200 [] ""))) pure
+                let l = declared{llm_key_file = dir </> "keys", llm_listen = Listening "127.0.0.1" port Nothing}
+                    cfg = unitConfig l
+                    program = dir </> "llama-server"
+                    -- the program is the stand-in, and what only the system's own systemd does is left out
+                    service = (Systemd.config_service cfg){Systemd.service_user = "", Systemd.service_group = "", Systemd.service_execStart = Systemd.Start program (serveArguments l), Systemd.service_hardening = Systemd.noHardening}
+                    kept w = any (`Text.isPrefixOf` w) ["[", "StartLimit", "RestartSec", "LoadCredential", "ExecStartPre"]
+                    more = userUnits </> Text.unpack (head names) <> ".d"
+                writeExecutable program (Text.unpack standInProgram)
+                flip finally (removePathForcibly more) $
+                    keyFileUnit step (head names) (dir </> "keys") port $ do
+                        writeFile (userUnits </> Text.unpack (head names)) (Text.unpack (Systemd.render_config cfg{Systemd.config_scope = Systemd.User, Systemd.config_service = service}))
+                        createDirectoryIfMissing True more
+                        writeFile (more </> "salmon.conf") (Text.unpack (Text.unlines (filter kept (Text.lines (dropIn l)))))
         ]
   where
     sameAs got expected = either (const Nothing) Just got === expected
