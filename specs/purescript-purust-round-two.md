@@ -30,7 +30,8 @@ conclusion, not checked).
    times at 100 000 nodes.
 2. **Nearly all of that cost was the port's, not purust's**, and so the gain is the data
    structure's, not the language's. The Haskell column is salmon's code as it is, never optimised for
-   memory: the same design should shrink it too (inferred, not tried).
+   memory: the same design should shrink it too (inferred here; tried since, see "A compact fold, tried
+   and not kept" in `resources/graph-profiles.md`: less than this suggests, and nothing on real recipes).
 3. **A sequential driver, the nodes and the migrator work** (measured). Against PostgreSQL 18 in
    containers, the port and the real binary left the same schema, data, roles, files and exit codes
    in 16 steps, and each ran the directives the other wrote.
