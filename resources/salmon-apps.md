@@ -63,6 +63,7 @@ entry says so, and says against what.
 | `salmon-init-locally` | the salmon user, its sudoers entry, an authorized key, on this machine or on another over ssh; then a service that follows a registry, whose documents can declare files, services, containers and web sites | no | the remote runs, and each kind of a document, against throwaway Ubuntu containers (Layer 2) |
 | `salmon-openbao` | an OpenBao secret store whose keys only its holders have, with one credential per client; agents-exe's keys can come from it | no | a real server in a rootless container (Layer 2), and the binary by hand as root in a container |
 | `salmon-llm` | a language model for chat and tool calls on a machine, llama.cpp with an OpenAI-style endpoint and a key; agents-exe can use it | no | by hand as root in a container with systemd: a 3B model, chat and tool calls from agents-exe |
+| `salmon-mail-sending` | programs of a machine send mail through a mail provider, with SPF, DKIM and DMARC in DNS | no | the real Postfix and microdns with a stand-in provider, in containers (Layer 2) |
 | `salmon-microdns-zone` | one delegated DNS zone served on this machine's public address | no | by hand on a rented machine, for a zone really delegated to it |
 | `salmon-throwaway-vms` | throwaway virtual machines for builds and tests, given out by this machine | no | by hand on a rented machine, with real builds and test runs |
 | `salmon-fleet` | the controller's side of pull mode: fold status documents, make and use signing keys | yes | Layer 0 |
@@ -714,6 +715,24 @@ model with a certificate on a private address. **Not run**: a GPU (it is not use
 arm64, a real server's reboot, agents-exe set up by `salmon-sites config agents`
 itself on this endpoint, `run serve`, `parallel` above 1.
 
+### salmon-mail-sending
+
+Programs of one machine send mail through a mail provider: a Postfix on the
+loopback address with a queue, a login over TLS whose certificate is checked,
+a limit an hour, and the domain's SPF, DKIM and DMARC records, printed or
+written in Google's DNS or in microdns. It never receives. The guide is
+[mail-sending.md](mail-sending.md).
+
+```sh
+salmon-mail-sending records --file mail.json
+salmon-mail-sending config server --file mail.json | sudo salmon-mail-sending run up
+```
+
+**Run:** the real Postfix and microdns in containers, with a stand-in for the
+provider and a receiver that judges the three. **Never tried:** delivery
+to a real mailbox, so no real provider, domain, receiver or public DNS. Code:
+[`MailSending.hs`](../salmon-apps/src/MailSending.hs).
+
 ### salmon-microdns-zone
 
 [microdns](https://github.com/lucasdicioccio/microdns) as the authoritative
@@ -727,7 +746,8 @@ salmon-microdns-zone config zone --domain apps.example.org --nameserver ns.apps.
 ```
 
 `--ufw` adds the firewall rules for port 53 (it never enables ufw); `--name`
-(repeatable) gives a name an address record of its own. A restart loses the
+(repeatable) gives a name an address record of its own. `--records FILE` adds TXT and CNAME records (a JSON list, as
+`salmon-mail-sending records --json` prints it). A restart loses the
 records added through the API. `run down` keeps the state directory with its
 secret.
 

@@ -12232,6 +12232,85 @@ and **more names**: `zone_names`, `--name`, one A record each after the wildcard
 it; absent, nothing renders differently.) Upstream, left as is: microdns sets the `ra` flag though it does not
 recurse, answers NOERROR rather than REFUSED outside its zones, and logs every query to the journal.
 
+## `SreBox.MailSending`, `salmon-mail-sending`, `Nodes.Postfix`, `Nodes.DnsAnswers`: programs send mail through a provider (feature `48fd848e`)
+
+The guide is `resources/mail-sending.md`. Sending only: no MX, no open port, nothing here assumes or helps receiving.
+
+- **One Postfix, one owner.** `main.cf` names its owner on its first line. `Postfix.reservation` refuses a `main.cf` of
+  anybody else, salmon's own other declarations included, and a `sendmail` without `postconf` (another mail server, which
+  apt would remove). A recipe that receives must use its own owner's name, and is then refused on this machine: sharing
+  takes a second Postfix instance (`postmulti`), which nothing here does. Every node about the machine's one Postfix goes
+  through `Postfix.onlyFor`, `down` included: a `run down` for another domain finds the same paths and the same service.
+  What would clash: `main.cf`, `inet_interfaces`, `mydestination`, `relayhost`, port 25 on loopback, the queue, `sendmail`.
+- **Installed without settings**: debconf is told "No configuration" before the package, so there is no `main.cf` and
+  the unit's `ConditionPathExists` keeps Postfix off until salmon wrote its files. `master.cf` is the distribution's.
+- **`postfix status` is asked as well as systemd**: up to Debian 12 and Ubuntu 24.04 `postfix.service` is a wrapper around
+  `/bin/true`, active whatever happened to Postfix.
+- **Order**: refusal, packages, DNS answers, the three files, the service. The edges go to each file, not to their group
+  (`inject` on a group makes siblings). `dig` comes with the packages, which is why DNS is asked after them.
+- **`smtp_tls_security_level=secure` with `secure_cert_match=nexthop`**: `encrypt` would give the login to anybody with
+  any certificate. The CA file is part of what the service is restarted for, when declared.
+- **`sender_canonical_maps` is a `regexp:` that needs an `@`.** `static:` also rewrites the empty sender of a notice, and
+  notices about notices go round for ever (seen).
+- **`smtpd_client_event_limit_exceptions` is emptied**: its default is `mynetworks`, so no limit would hold for loopback.
+  The limit is per client address, so it is one for the whole machine. `sendmail` goes round it, hence `authorized_submit_users`.
+- **`header_checks`** hold `From:` to the domain and set `Reply-To:`. They look at a header line as text: a display name
+  that contains the domain does not pass (tested); an unusual but valid form of a right address may be refused.
+- **The login**: `Postfix.loginTable` compares bytes and shows no digest. It is not `filecontents`, whose notes have one.
+- **`DnsAnswers.published`**: `check` asks once, `up` for up to 60 s. Nobody answering is `Unknown`, not missing. An SPF
+  or DMARC text beside ours with the same `v=` is `Differs`: two of them are an error to receivers. It asks the resolver
+  it is given, whose negative cache may be older than the record: `dns.server` avoids that.
+- **When records vanish later**, the next `run up` fails at the DNS node and blocks what stands on it; Postfix is not stopped.
+- **`CloudDns.sharedRecordSet`** has the effect site of `recordSet`, and is for a name others use too. It writes the whole
+  set, so whatever is there and undeclared is refused, both shown. An own text that changed is undeclared as well: it goes
+  under `sharedReplaces`. Between its read and its write somebody else could write; gcloud offers no condition for that.
+  A text with bytes outside ASCII is refused, since it would not survive being written again.
+- **`MicroDNSZone.zone_records`**: a name with a record under it exists, and leaves the zone's wildcard (RFC 4592).
+  `stillAnswered` gives it, and `*` under it, the machine's address back; not when the name is a CNAME, nor to names with an underscore.
+- **DKIM key sizes** are read by a small DER reader (`rsaBits`): no dependency for one number.
+
+**Run (2026-12-29).** `Test.MailSendingSpec` (Layer 0, properties included) and `Test.MailSendingLabSpec`: two cases against a
+stand-in for `gcloud`, and 15 in rootless containers on a network with no way out: the real Postfix of Debian 13, a real
+microdns, a stand-in provider (aiosmtpd, signs with DKIM) and a receiver that judges SPF, DKIM and DMARC (authheaders). The
+lab was run five times with nothing taken out and passed five times. Then each protection was taken out by itself:
+
+| Out | Failed in the lab, of 17 | Failed in Layer 0, of 44 |
+|---|---|---|
+| the certificate's name is not checked (`encrypt` for `secure`) | 1: a wrong certificate | 2 |
+| listens on every address | 1: nobody else can give it mail | 2 |
+| takes mail from any network | 1: nobody else can give it mail | 2 |
+| the empty sender of a notice is rewritten too | 1: a refused message is told, no loop | 1 |
+| no hourly limit | 1: the limit | 1 |
+| the limit spares 127.0.0.1, as is Postfix's default | 1: the limit | 2 |
+| anybody may use `sendmail` | 1: names | 1 |
+| any `From:` is taken | 1: names | 0 |
+| no restart for a changed login | 1: restarts | 0 |
+| DNS is not waited for | 1: a record is missing | 0 |
+| a second SPF or DMARC text is not looked for | not run | 2 |
+| somebody else's Postfix is not refused | 2: foreign server, `run down` | 1 |
+| `run down` does not ask whose Postfix it is | 2: foreign server, `run down` | 0 |
+| Postfix itself is not asked whether it runs | 1: a unit that is active | 0 |
+| a digest of the login in the reason of a `check` | **0** | 0, then 1 of 45 |
+| `run down` empties the queue | 1: the queue | 0 |
+| the login's copy readable by all | 12 (the node refuses it, nothing is set up) | 0 |
+| texts cut at 255 characters | 13 (DNS never has the DKIM key) | 1 |
+| names under the zone's wildcard lose their address | not run | 3 |
+| an undeclared text is dropped | 2: both with `gcloud` | 2 |
+| `run down` deletes the whole record set | 1: with `gcloud` | 0 |
+| a DKIM text is not checked | not run | 1 |
+| SPF's ten lookups are not counted | not run | 1 |
+
+The lab first passed with a digest of the login in the reason of a `check`: `run up` does not print reasons, `serve` does. A
+property in Layer 0 looks there now. In each lab run microdns gave no answer to 2 of about 600 rounds of questions, while it was started again with a new zone.
+
+The lab needs a microdns program (`microdns` on `PATH` or `SALMON_TEST_MICRODNS_BIN`), which nothing in this repository
+builds: a plain `scripts/remote-build.sh --vm` run **skips** it, and says so.
+
+**Never tried**: delivery to any mailbox outside the test network, so no real provider, domain, receiver or public DNS, Google's
+included; port 465; a machine that is restarted with mail in its queue. The owner postponed the first real message (2026-12-31); it
+needs an account at a provider, a domain and a mailbox (the guide, "The first real message"). On Debian 12 and Ubuntu 24.04 Postfix
+was only started by hand with a part of these settings, and its unit looked at; the lab imitates that unit.
+
 ## `SreBox.PublicSites` and `salmon-sites`: small projects and kitchen-sink sites behind one nginx (card `46704d46`, items 1 and 2)
 
 `salmon-sites config sites --file sites.json [--only NAME] | sudo salmon-sites run up|down`, in the experimental package,

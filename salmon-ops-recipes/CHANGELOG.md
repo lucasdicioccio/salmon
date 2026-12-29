@@ -6,7 +6,7 @@
   port back. **`run up` no longer runs `wg set` for them when both are in place** (`WireGuard.server`'s new `check`, `salmon-ops`).
 * `SreBox.MailSending` (new): programs of a machine send mail through a provider: Postfix on the loopback address, its queue, a login
   over TLS with the name checked, a limit an hour. `SreBox.MailSending.Dns` (new): the domain's SPF, DKIM and DMARC records, made,
-  checked, written in Google's DNS or printed.
+  checked, written in Google's DNS or printed. Tried in a closed test network only: no message was ever delivered to a real mailbox.
 * `SreBox.MicroDNSZone`: `zone_records` (new field), TXT and CNAME records in the zone. Without them the same files are rendered.
 * **`SreBox.LlmServer`: a key file emptied after `run up` no longer opens the server at its next start.** The service looks at the file
   before each start and does not start without a key; the journal says why. **The drop-in `salmon-llm-NAME.service.d/salmon.conf` changes,
