@@ -1,0 +1,8 @@
+# The machines of Test.MailSendingLabSpec. Everything they need is in here: they run on a network with no way out.
+FROM docker.io/library/debian:trixie
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      systemd systemd-sysv dbus procps iproute2 openssl ca-certificates bind9-dnsutils netcat-openbsd libgmp10 libffi8 libnuma1 libstdc++6 zlib1g \
+      python3-aiosmtpd python3-authheaders python3-dkim python3-spf python3-dnspython \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --download-only postfix libsasl2-modules
+COPY lab.py /usr/local/lib/lab.py
+CMD ["/sbin/init"]
