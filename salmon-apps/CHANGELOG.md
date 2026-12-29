@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+* `salmon-mail-sending` (new): programs of a machine send mail through a mail provider, with the SPF, DKIM and DMARC records of the
+  domain (`SreBox.MailSending`).
+* `salmon-microdns-zone config zone --records FILE` (new): TXT and CNAME records in the zone.
 * `salmon-llm` (new): a language model for chat and tool calls on a machine, usable by agents-exe (`SreBox.LlmServer`).
 * `salmon-machine` (new): the supervisor of a small machine, or an interface of any Linux machine.
 * `salmon-minimal-image config image --supervisor FILE` (new): the image run by such a supervisor. `config machine --nameserver` (new).
