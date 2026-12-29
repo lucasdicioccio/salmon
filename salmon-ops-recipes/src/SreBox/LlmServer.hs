@@ -29,9 +29,11 @@ the machine has left.
 = The key
 
 @llama-server@ given a key file without a key in it __asks nobody for one__.
-So the file is read first ('usableKeys'), and 'llmCheck' asks without a key and
-wants a refusal. systemd hands the file to the service (@LoadCredential=@), so
-it stays root's own. Its path is public, nothing that is in it is said.
+So the file is read first ('usableKeys'), 'llmCheck' asks without a key and
+wants a refusal, and the unit looks again at every start ('Llama.keyGuard'): a
+file emptied since does not open the server at the next boot. systemd hands the
+file to the service (@LoadCredential=@), so it stays root's own. Its path is
+public, nothing that is in it is said.
 
 = Who reaches it
 
@@ -387,6 +389,7 @@ dropIn l =
         , "OOMPolicy=stop"
         , "LimitCORE=0"
         , "LoadCredential=api-keys:" <> Text.pack l.llm_key_file
+        , "ExecStartPre=/bin/sh -c " <> Systemd.literalArg Llama.keyGuard <> " sh %d/api-keys " <> Text.pack l.llm_key_file
         ]
             <> concat [["LoadCredential=tls-certificate:" <> Text.pack t.tls_certificate, "LoadCredential=tls-key:" <> Text.pack t.tls_key] | Just t <- [l.llm_listen.listen_tls]]
             <> ["IPAddressDeny=any", "IPAddressAllow=localhost"]
