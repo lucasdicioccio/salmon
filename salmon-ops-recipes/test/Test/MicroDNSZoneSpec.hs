@@ -36,6 +36,7 @@ spec =
         , zone_state_dir = "/var/lib/salmon-microdns"
         , zone_ufw = True
         , zone_names = Nothing
+        , zone_records = Nothing
         }
 
 setup :: MicroDNSSetup
