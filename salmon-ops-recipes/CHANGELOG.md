@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+* **`SreBox.LlmServer`: a key file emptied after `run up` no longer opens the server at its next start.** The service looks at the file
+  before each start and does not start without a key; the journal says why. **The drop-in `salmon-llm-NAME.service.d/salmon.conf` changes,
+  so the next `run up` restarts the language model once.**
+* `SreBox.MicroDNS` without `unit_fresh`: a second identical `run up` no longer restarts microdns. The same files are rendered.
 * `SreBox.LlmServer` (new): a language model for chat and tool calls, llama.cpp's server with an OpenAI-style endpoint: the model
   by its digest, held to a declared memory and refused beforehand when it does not fit, with a key, on this machine or a
   private network.

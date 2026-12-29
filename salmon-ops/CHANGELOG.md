@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+* **`LlamaServer`: a key file with no key in it no longer opens the server to everybody.** `llama-server` given an empty key file (or
+  blank lines, or comments only) asks nobody for a key and says nothing. With `lsApiKeyFile` the server is now started through a look
+  at the file, at every start: without a key it does not start, and the journal says why and names the file, not what is in it. `run
+  up` refuses such a file before it touches the service, so one written by the same `run up` must be a dependency of the server. **The
+  unit `salmon-llama-server-NAME.service` of a declaration with `lsApiKeyFile` changes, so the next `run up` restarts that server
+  once.** Without a key file nothing changes. A server that is already running open stays so until its file has a key and `run up` has
+  run. New: `serverCommand`, `keyGuard`, `firstKey`, `keyInFile`.
+* **`Etcd` (without `mo_fresh_unit`) and `Nginx.Edge.setup`: a second identical `run up` no longer restarts the service.** The unit file was
+  written before the files whose digest it has. Every declaration renders the same files and the upgrade restarts nothing by itself; a
+  machine whose unit still has the early digest is restarted once by its next `run up`, as it would have been without the upgrade.
+  `Systemd.systemdServiceWatchingAfter` (new) is the variant they use: that order, and nothing else.
+* `Haproxy.setup`: `haproxy.cfg` waits for the haproxy package. Written before it, the file made the install stop at dpkg's question
+  about it, on a machine without HAProxy. `Haproxy.configFilesAfter` (new).
 * **`Haproxy.setup`: a second identical `run up` no longer restarts HAProxy.** The digest of `haproxy.cfg` in `haproxy.service` was
   taken before `haproxy.cfg` was written, so the next `run up` wrote the unit again and restarted HAProxy, which cuts its clients;
   and a changed member list was served one `run up` late. It is now served by the `run up` that brings it. Every declaration
