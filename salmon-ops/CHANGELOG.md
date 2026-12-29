@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+* **`Haproxy.setup`: a second identical `run up` no longer restarts HAProxy.** The digest of `haproxy.cfg` in `haproxy.service` was
+  taken before `haproxy.cfg` was written, so the next `run up` wrote the unit again and restarted HAProxy, which cuts its clients;
+  and a changed member list was served one `run up` late. It is now served by the `run up` that brings it. Every declaration
+  renders the same files, and the upgrade by itself restarts nothing. The next `run up` restarts HAProxy **once** on a box whose
+  unit still has the early digest: one applied only once since it was set up or last changed. It would have without the upgrade.
+  Needs systemd 248 or later (as `PgBouncer` does). `Haproxy.setupUnit` (new): `setup` for a given unit.
 * `Salmon.Builtin.Nodes.NetInterface` (new): an interface up, its IPv4 addresses, the default route and `resolv.conf`, set by asking
   the kernel over netlink (`Salmon.Builtin.Netlink`, new) and not with `ip`. An interface, a route or a file that somebody else
   set up is refused unless the declaration says to take it over; `down` removes only what the nodes added.

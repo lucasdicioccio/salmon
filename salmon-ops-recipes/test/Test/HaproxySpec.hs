@@ -11,15 +11,31 @@ listener, and only the health-check path differs.
 -}
 module Test.HaproxySpec (tests) where
 
+import qualified Data.ByteString as ByteString
+import Data.Foldable (toList)
+import Data.Functor.Identity (runIdentity)
+import qualified Data.Map.Strict as Map
+import qualified Data.Set as Set
 import qualified Data.Text as Text
+import qualified Data.Text.Encoding as Text
+import System.Directory (createDirectoryIfMissing)
+import System.FilePath ((</>))
+import System.IO.Temp (withSystemTempDirectory)
+import Test.QuickCheck (Gen, choose, counterexample, elements, forAll, ioProperty, listOf1, vectorOf, withMaxSuccess, (.&&.), (===))
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertEqual, testCase)
+import Test.Tasty.QuickCheck (testProperty)
 
+import qualified Salmon.Builtin.Nodes.Filesystem as FS
 import qualified Salmon.Builtin.Nodes.Haproxy as Haproxy
 import qualified Salmon.Builtin.Nodes.Systemd as Systemd
-import Test.Harness (runUp)
-import Salmon.Builtin.Extension (ignoreTrack)
+import Salmon.Builtin.Extension (Extension (..), Op, deps, evalDeps, ignoreTrack, op, opAct)
+import Salmon.Op.Actions (Act (..))
+import qualified Salmon.Op.Dag as Dag
+import Salmon.Op.OpGraph (OpGraph (..))
+import Salmon.Op.Ref (Ref)
 import Salmon.Reporter (silent)
+import Test.Harness (runUp)
 import Test.SystemdSpec (authoredServiceNotes)
 
 tests :: TestTree
@@ -164,7 +180,73 @@ tests =
           testCase "an invalid configuration fails the node rather than being written" $ do
             ok <- runUp (Haproxy.configFiles cfg{Haproxy.haproxy_config_dir = "/nonexistent-salmon-test", Haproxy.haproxy_members = []})
             assertBool "the pass reported a failure" (not ok)
+        , testGroup "a second identical apply restarts nothing (feature d4c22539)" secondApplyTests
         ]
+
+{- | The unit file carries a digest of @haproxy.cfg@, so one written before
+@haproxy.cfg@ is has the digest of whatever was there: nothing, or the
+package's own file. The next pass then writes the unit again and restarts
+HAProxy, which cuts every client.
+-}
+secondApplyTests :: [TestTree]
+secondApplyTests =
+    [ testProperty "the unit file stands on haproxy.cfg, whatever the configuration" $
+        forAll genConfig $ \c ->
+            let dag = Dag.foldDag Dag.sameRepresentative (evalDeps (Haproxy.setup silent ignoreTrack ignoreTrack c))
+                unitRef = refOf (FS.FileContents "/etc/systemd/system/haproxy.service" "")
+                cfgRef = refOf (FS.FileContents (Haproxy.configPath c) "")
+             in counterexample "one of the two files is not in the graph" (all (`Map.member` Dag.dagNodes dag) [unitRef, cfgRef])
+                    .&&. counterexample "haproxy.service can be written before haproxy.cfg" (cfgRef `Set.member` below dag (Set.singleton unitRef))
+    , testProperty "up for real (no systemd): one pass over any file writes a unit that the next one leaves alone, and a real change shows in the same pass" $
+        withMaxSuccess 25 $
+            forAll ((,,) <$> genLeftover <*> genConfig <*> genConfig) $ \(leftover, c1, c2) -> ioProperty $
+                withSystemTempDirectory "salmon-haproxy" $ \dir -> do
+                    let at c = c{Haproxy.haproxy_config_dir = dir </> "haproxy"}
+                        unitPath = dir </> "units" </> "haproxy.service"
+                        pass c = do
+                            ok <- runUp (filesOf dir (at c))
+                            (,) ok <$> ByteString.readFile unitPath
+                        digested c = Systemd.withWatchedFingerprint [Haproxy.configPath (at c)] (Systemd.render_config (unitIn dir (at c)))
+                    mapM_ (\t -> createDirectoryIfMissing True (dir </> "haproxy") >> writeFile (Haproxy.configPath (at c1)) t) leftover
+                    (ok1, first) <- pass c1
+                    expected1 <- digested c1
+                    (ok2, second) <- pass c1
+                    (ok3, third) <- pass c2
+                    (ok4, fourth) <- pass c2
+                    pure $
+                        counterexample "a pass failed" (and [ok1, ok2, ok3, ok4])
+                            .&&. counterexample "the unit is not of the haproxy.cfg the pass wrote" (first === Text.encodeUtf8 expected1)
+                            .&&. counterexample "the second identical pass wrote the unit again" (second === first)
+                            .&&. counterexample "a changed haproxy.cfg did not reach the unit in its own pass, or an unchanged one did" ((third /= first) === (Haproxy.renderConfig c1 /= Haproxy.renderConfig c2))
+                            .&&. counterexample "the second identical pass after a change wrote the unit again" (fourth === third)
+    ]
+  where
+    refOf :: FS.FileContents Text.Text -> Ref
+    refOf f = maybe (error "a file node has a ref") (.extension.ref) (opAct (FS.filecontents f))
+
+    -- everything the given nodes wait for
+    below dag from =
+        let next = Set.union from (Set.fromList (concatMap (Dag.dependenciesOf dag) from))
+         in if next == from then from else below dag next
+
+    unitIn :: FilePath -> Haproxy.HaproxyConfig -> Systemd.Config
+    unitIn dir c = (Haproxy.systemdConfig c){Systemd.config_unit_dir = dir </> "units"}
+
+    -- what the service node stands on, without the service: files only
+    filesOf :: FilePath -> Haproxy.HaproxyConfig -> Op
+    filesOf dir c = op "haproxy-files" (deps (toList (runIdentity (Haproxy.setupUnit (unitIn dir c) silent ignoreTrack ignoreTrack c).predecessors))) id
+
+    -- no file, or one somebody else left (the package ships its own)
+    genLeftover :: Gen (Maybe String)
+    genLeftover = elements [Nothing, Just "", Just "global\n    daemon\n"]
+
+    genConfig :: Gen Haproxy.HaproxyConfig
+    genConfig = do
+        n <- choose (1, 5)
+        hosts <- vectorOf n (listOf1 (elements "abc123.-"))
+        stats <- elements [Nothing, Just ("127.0.0.1", 7000)]
+        dir <- ("/etc/" <>) <$> listOf1 (elements "abcxyz-")
+        pure (Haproxy.patroniRouter [member ("pg-" <> Text.pack (show i)) (Text.pack h) | (i, h) <- zip [1 :: Int ..] hosts]){Haproxy.haproxy_config_dir = dir, Haproxy.haproxy_stats = stats}
 
 member :: Text.Text -> Text.Text -> Haproxy.Member
 member name host = Haproxy.Member name host 5432 8008

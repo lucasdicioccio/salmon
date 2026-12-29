@@ -609,7 +609,7 @@ host, private ranges and other ports refused, while https and DNS worked; on the
 **The qemu tests in a machine** (nested KVM works): of 41, 33 ran and 30 passed; the other 8 need a static `salmon-init` (since: `--init-tests` makes it) or an arm64 tree the image does not
 have. Three failed: `Patroni T2/T6` on three guests, twice (n1, cut off while ahead, does not rejoin: its test's `pg_hba` lacked
 a line for Patroni's own connection, since fixed, see the Patroni builtin); causes not looked for further: `salmon-pgpair`, "a client writing through pgbouncer" (the client in the bouncer's guest never got an
-answer); `Patroni control plane end to end`, step (c): the second `run up` wrote `haproxy.service` again and restarted HAProxy on two members.
+answer); `Patroni control plane end to end`, step (c): the second `run up` wrote `haproxy.service` again and restarted HAProxy on two members (since fixed, feature `d4c22539`).
 
 **Not run**: a second host or distribution; IPv6 (the host's rules refuse it, and `passt` offers none); the four hours themselves (the limit was tried
 set to 25 s); an update of the host with machines running. `run down` with no machine running left the account, three empty directories and two dead
@@ -9377,8 +9377,8 @@ examined here.
 
 `Nodes/Haproxy.hs` is HAProxy as a TCP router in front of a Patroni cluster (`specs/pg-patroni.md`, "Routing to
 the leader", option 3), in `Nginx.hs`'s shape with `PgBouncer.setup`'s unit: a config value, the pure `renderConfig`,
-and salmon's own `haproxy.service` (`-W -db`, as `haproxy_user`) through `Systemd.systemdServiceWatching` on
-`haproxy.cfg`. Load-bearing: **the config names members, never a primary** — every `Member` is rendered under every
+and salmon's own `haproxy.service` (`-W -db`, as `haproxy_user`) through `Systemd.systemdServiceWatchingFresh PlainDigest` on
+`haproxy.cfg` (feature `d4c22539`; see "A second identical apply restarted HAProxy" below). Load-bearing: **the config names members, never a primary** — every `Member` is rendered under every
 `Listener`, and a listener's `Role` only picks the `option httpchk` path on each member's Patroni REST port
 (`/primary`, `/replica`, `/replica?lag=N`, `/read-only`, `/read-only?lag=N`), so a failover is HAProxy's checks moving traffic with no
 reload and a `run up` after one changes nothing; `on-marked-down shutdown-sessions` is what makes a demoted leader's
@@ -9386,6 +9386,26 @@ clients reconnect. A changed member list *is* a config change and so a restart (
 collects what HAProxy would refuse (duplicate names/ports, names or hosts that split into words, empty lists) and
 `configFiles` throws them rather than write the file. `patroniRouter` is the usual 5000/5001 pair. No `check` beyond
 the unit's, no TLS, no recipe or binary wiring it to `patroniMember` yet; see `Test/HaproxySpec.hs` (Layer 0 only).
+**A second identical apply restarted HAProxy** (feature `d4c22539`). The unit file carries a digest of `haproxy.cfg`, and
+`systemdServiceWatching` leaves the two files unordered: the unit was written first, with the digest of what was there
+before, so the next `run up` wrote it again and restarted HAProxy. For the same reason a changed member list was
+written by one `run up` and served only after the next. `setupUnit` (`setup` for a given unit) now makes the unit
+file stand on `haproxy.cfg`. Same nodes, `ref`, `help`, `notes` and bytes, so the upgrade restarts nothing by
+itself; a box whose unit still has the old digest (applied once since its last change) is restarted once by the next
+`run up`, as it would have been without the change. Needs systemd 248 (`systemctl show --timestamp=`).
+**Observed**, on three qemu guests before the fix: `haproxy.service` written 12 ms before `haproxy.cfg` on both
+boxes; its digest is that of the 24 bytes the test had left at `/etc/haproxy/haproxy.cfg`; after the second `run up`
+the digest line is the only difference, `haproxy.cfg` untouched, and nothing else on the guests changed. Not a race: the
+order is the driver's. **Inferred**: it had been seen once only because the guests' trees keep `haproxy.cfg` from one run
+to the next, so on a used tree the early digest was right by luck; the end-to-end test now puts another file there first.
+**Run** (2026-12-29): `Test/HaproxySpec.hs`, two properties (the edge, for any configuration; four real passes of the
+files in a temporary directory over no file or somebody else's), both failing without the fix;
+the container suites of `salmon-ops-recipes` and `salmon-apps`; `Patroni control plane end to end` in a throwaway machine, once
+without the fix (step (c) fails as above, every other step passes) and twice with it (passing: step (c) changes nothing).
+**Not run**: a box already in service, upgraded; `run serve`; HAProxy installed by the same `run up` (the guests have the
+package). **Seen while reading, not changed**: `haproxy.cfg` does not wait for the package's install, and Debian's package
+ships that file as a conffile, so a first `run up` on a machine without HAProxy may stop at dpkg's prompt, as
+PgBouncer's did before `configFilesAfter`.
 **After a partition the `Primary` listener has no server for about 10s, and never two** (feature `65d24b54`,
 `Test/PatroniHaproxyPartitionSpec.hs`; this replaces an earlier inference, made on PR 397 from `/patroni`'s timings,
 that both members could pass `/primary` at once). Patroni 4.0.7's `/primary` (and `/leader`) answers 200 only while
@@ -11170,8 +11190,8 @@ never removed by `down`), with no fallback to a plain hash when the key is unrea
 the same text and behaviour. **It is not the default**, because moving an existing declaration to
 the keyed line rewrites its unit file and so restarts the service once, and there is no Quadlet-style
 adoption here: systemd keeps no copy of the loaded file to compare with, only `NeedDaemonReload`.
-So `systemdServiceWatching` (and its callers: `Haproxy`, `Patroni`, `Etcd`; `PgBouncer` was one until
-feature `68e61aeb` moved it to `KeyedDigest` under every auth, below) renders exactly what it did, pinned in `Test/SystemdSpec.hs`; switching a caller is an owner
+So `systemdServiceWatching` (and its callers: `Patroni`, `Etcd`; `PgBouncer` was one until
+feature `68e61aeb` moved it to `KeyedDigest` under every auth, below, and `Haproxy` until `d4c22539`) renders exactly what it did, pinned in `Test/SystemdSpec.hs`; switching a caller is an owner
 decision (one restart per service). Layer 0 only: the keyed file and key are written by a real
 `upTree` in a temp directory, no systemd has loaded one.
 **`Systemd.systemdServiceWatchingFresh digest` is the opt-in variant without the two misses** (feature `29f32ee1`;
@@ -11197,7 +11217,12 @@ bouncer, keyed; feature `27f85646`)**: on three qemu guests a fresh `salmon-cont
 `pgbouncer.service` with a watch line taken before the ini and userlist existed, and the second `run up` rewrote it
 and restarted PgBouncer (one client write failed); after the move the second `run up` skipped every bouncer node
 and restarted nothing ("`Test.PatroniControlPlaneVmsSpec`"). `SreBox.AppInstance` used it from the start.
-Unchanged: `Haproxy`, `Patroni`, `Etcd` (plain), `SreBox.MicroDNS`, `KitchenSinkMultiSites`, `KitchenSinkEdge` (keyed), and
+**`Haproxy` moved too (feature `d4c22539`)**, for the same defect. **Who still has the lag** (read, not run): the callers whose own
+`Track'` writes a watched file and that are not on this variant, `Etcd.etcdMember`/`etcdJoinMember` (`mo_fresh_unit` is
+off by default; the control plane sets it), `Nginx.Edge.setup` (`setupFresh` exists), `SreBox.MicroDNS` without
+`unit_fresh`, `KitchenSinkEdge.setup` and `KitchenSinkMultiSites`. `Patroni` does not: the one file it watches, the
+credentials, is written by somebody else before the apply, and its unit did not change between two applies on the guests.
+Unchanged: `Patroni`, `Etcd` (plain), `SreBox.MicroDNS`, `KitchenSinkMultiSites`, `KitchenSinkEdge` (keyed), and
 `SreBox.TunnelEdge` keeps its `restartWhenStale` guards (moving its two units would make them redundant; a decision
 each). **Run:** Layer 0 (`Test/SystemdSpec.hs`, "systemdServiceWatchingFresh: …": verdicts, same representatives as
 `systemdServiceWatchingWith` for both digests, the one extra edge, folded graphs equal, a real `upTree` of the unit file
