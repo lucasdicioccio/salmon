@@ -18,6 +18,7 @@ import qualified Test.ConsoleEncodingSpec as ConsoleEncodingSpec
 import qualified Test.BinarySpec as BinarySpec
 import qualified Test.InvokerSpec as InvokerSpec
 import qualified Test.InvokerBuildToolsSpec as InvokerBuildToolsSpec
+import qualified Test.LlmServerSpec as LlmServerSpec
 import qualified Test.OpenBaoSpec as OpenBaoSpec
 import qualified Test.OwnedOutputSpec as OwnedOutputSpec
 import qualified Test.InvokerEnvSpec as InvokerEnvSpec
@@ -399,6 +400,7 @@ main = JWTSigningSpec.unlessSigningChild . AccountOrderingSpec.unlessAccountChil
             , DetachedSpec.tests
             , DirectiveStdinSpec.tests
             , AgentsExeSpec.tests
+            , LlmServerSpec.tests
             , OpenBaoSpec.tests
             , BinaryOutputSpec.tests
             , ConsoleEncodingSpec.tests

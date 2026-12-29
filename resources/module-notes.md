@@ -12415,6 +12415,52 @@ Layer 0: `Test.AgentsExeSpec`, with the trim script against a stand-in for Podma
 **Not run**: a real LLM service, `run serve`, Debian or Podman 4, an image of a registry with a login, an
 IPv6 address of the internet, a script that tries to break out of its container.
 
+## `SreBox.LlmServer` and `salmon-llm`: a language model for chat (card `f646b28c`)
+
+User guide: `resources/salmon-apps.md`, "salmon-llm". llama.cpp's `llama-server` as a systemd service; the release and model nodes and the
+curl requests are `Nodes/LlamaServer.hs`'s, whose embedding server renders what it did (hash in `Test.LlamaServerSpec`, taken before).
+
+**The key.** `llama-server` with a key file that has no key in it (empty, or comments only) **answers everybody**, and says nothing.
+So `usableKeys` refuses such a file before the service is touched, and `llmCheck` wants a 401 without a key. A trailing space or `\r` is part
+of the key for the server: refused as well. The key reaches the service by `LoadCredential=`; a changed file restarts it, by time, no digest.
+The embedding server has neither protection: `lsApiKeyFile` with an empty file is an open server.
+
+**Memory.**
+- `--load-mode none`: with the default, a mapped file, pages of a model over `MemoryMax=` are dropped and read again for ever.
+- `--cache-ram` is always passed: its default is 8 GiB, on top of everything else.
+- `llm-fits` asks `llama-fit-params --fit-print on` (0.3 s, reads the file's header) as the service's account, and adds the prompt cache and 256 MiB. It
+  runs on every `run up`, and counts what the running service would give back. A release without that program: the file's size.
+- Over the limit all the same, the kernel stops it; `unitTrouble` says so while systemd waits (`RestartSec=5`), `StartLimitBurst=3` ends it.
+- Models with a sliding window or a recurrent state keep context checkpoints that this estimate does not have.
+
+**The check** asks `/health`, a chat without a key, then `/props`: name, context, slots, `chat_template_caps`. It asks the model for nothing: with one
+slot that would push the conversation out of it. A context above the model's own is silently lowered by llama.cpp, hence the comparison.
+
+**Reach**: loopback in the clear, a private network with TLS only (`agentsProblems` refuses a key over plain http as well). `IPAddressDeny=any`
+does nothing where systemd has no BPF; `llmProblems` is what holds there.
+
+**Run (2026-12-29)**, the binary by hand as root in a rootless privileged container (Ubuntu 26.04, systemd 259, 4 CPUs, 7 GB) on a build machine
+(Xeon E5-1410 v2, AVX without AVX2), llama.cpp b13368, granite-4.2-3b Q4_K_M (2 244 011 552 bytes, the guide's digest), the real agents-exe:
+- the guide's declaration: 29 s from nothing with the model there; again: 12 s, mostly the digest, same process; after a restart of the container it answers;
+- 120 questions, `thinking` off: 113 right (plain 20/20, one call 20/20, two in a row 17/20, two items 18/20, a script over a file 18/20, a file written 20/20).
+  19.9 tokens/s read (prompts over 300), 8.5 written; `MemoryPeak` 3542 MiB for an estimate of 3914. Sometimes the
+  answer comes twice with a stray `</think>` between;
+- the same 30 questions of another seed, `thinking` on: 29 right, median 62 s (the machine was also building), one lost to agents-exe's 600 s; off: 25
+  right, median 18 s, two calls written as text (`<function=...>` without its opening tag), which llama.cpp leaves in the answer;
+- six more with the binary of the final code: 4 right; one run ended in 15 s with an error of agents-exe after its first call, its text not kept;
+- a compaction at an artificial 400 bytes, by the same model: written, and the session went on from it, without finishing its task;
+- a wrong key and none: 401; an empty key file, one open to all, `memory_mb` 3000, a context of 131072, more than the machine has: refused, same process;
+- another key: one restart, the old key refused. The limit lowered by hand under the model: `oom-kill`, said, two starts, `failed`; the next `run up` repairs;
+- a second server (SmolLM2-135M, downloaded by it, 145 MB) on a private address of the container with a self-made certificate: agents-exe over
+  `https`; a certificate of another name, tool calls asked of it, a context above its own, another digest: each refused with its reason; the first server untouched;
+- `run down` twice, `run up`: the model, the key and the Debian packages kept;
+- the key in no argument, environment, journal, report, directive or file under `/etc`, `/usr/local`, `/var/lib` but its own.
+Layer 0 and `curl` against a stand-in: `Test.LlmServerSpec`.
+
+**Not run**: a GPU (`--device none`), arm64, a reboot of a real server, `salmon-sites config agents` as a whole on this endpoint (its checks take
+the declaration, `Test.LlmServerSpec`), another machine as the client, `run serve`, `parallel` above 1, the prompt cache, a model with recurrent state,
+whether systemd enforces `IPAddressDeny=` there.
+
 ## `SreBox.OpenBao`, `SreBox.OpenBao.Client`, `salmon-openbao`: a secret store (card `6d595e4b`)
 
 User guide: `resources/salmon-apps.md`, "salmon-openbao". OpenBao 2.7.4 in a quadlet, raft storage on the machine's disk.

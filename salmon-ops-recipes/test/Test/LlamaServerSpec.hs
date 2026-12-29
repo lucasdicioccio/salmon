@@ -13,6 +13,9 @@ key.
 module Test.LlamaServerSpec (tests) where
 
 import Data.Aeson (Value, encode, object, (.=))
+import Data.Functor.Identity (runIdentity)
+import qualified Data.Map.Strict as Map
+import qualified Data.Text.Encoding as Text
 import qualified Data.ByteString.Char8 as C8
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.Text (Text)
@@ -27,7 +30,14 @@ import System.Posix.Files (setFileMode)
 import System.FilePath ((</>))
 
 import Salmon.Actions.UpDown (CheckResult (..))
+import Salmon.Builtin.Extension
+import qualified Salmon.Builtin.Nodes.Filesystem as FS
 import Salmon.Builtin.Nodes.LlamaServer
+import qualified Salmon.Builtin.Nodes.Systemd as Systemd
+import Salmon.Op.Actions (Act (..))
+import qualified Salmon.Op.Dag as Dag
+import Salmon.Op.Eval (expand)
+import Salmon.Reporter (silent)
 import Test.Harness (requireExecutable, withTempDir)
 
 release :: LlamaRelease
@@ -76,6 +86,8 @@ tests =
                 assertBool "halfvec" (maybe False ("halfvec" `Text.isInfixOf`) (dimensionNote 3072))
                 assertBool "truncate" (maybe False ("truncate" `Text.isInfixOf`) (dimensionNote 8192))
             ]
+        , testCase "an embedding server is rendered as it was before there was a chat server" $
+            assertEqual "" "bWRHF8m7lU4A" (FS.hashBytes (Text.encodeUtf8 (Text.unlines (concatMap asPublished embedders))))
         , testCase "the embedding request is JSON-encoded, and the answer is read with its width" $ do
             assertEqual "" "{\"input\":\"a \\\"b\\\"\\nc\"}" (embeddingRequest "a \"b\"\nc")
             assertEqual "" (Right [0.1, 0.2, 0.3]) (parseEmbedding 3 embedding3)
@@ -90,6 +102,23 @@ tests =
   where
     embedding3 = "{\"data\":[{\"embedding\":[0.1,0.2,0.3],\"index\":0,\"object\":\"embedding\"}],\"object\":\"list\"}"
     isInfixOf' needle hay = Text.pack needle `Text.isInfixOf` Text.pack hay
+
+-- | Servers with nothing optional and with everything, and one past pgvector's dimensions.
+embedders :: [LlamaServer]
+embedders =
+    [ server
+    , server{lsListen = Address "10.0.0.5" 8081, lsApiKeyFile = Just "/etc/llama.key", lsContext = Just 512, lsThreads = Just 4, lsUser = "llama"}
+    , server{lsListen = UnixSocket "/run/llama.sock", lsDimension = 3072}
+    ]
+
+-- | The unit, and what every node of both run modes says of itself.
+asPublished :: LlamaServer -> [Text]
+asPublished s =
+    Systemd.render_config (serverUnit s)
+        : [ Text.pack (show (show act.shorthand, act.extension.help, act.extension.notes, show act.extension.ref))
+          | o <- [llamaServerSystemd silent ignoreTrack s, llamaServerDaemon silent s]
+          , act <- Map.elems (Dag.dagNodes (Dag.foldDag Dag.sameRepresentative (runIdentity (expand o))))
+          ]
 
 -- | What @llama-server@ was seen to answer, with a key it insists on.
 fakeApp :: Int -> Text -> IORef Bool -> Wai.Application
