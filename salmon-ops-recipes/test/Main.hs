@@ -83,6 +83,7 @@ import qualified Test.BucketteGateSpec as BucketteGateSpec
 import qualified Test.GcpSpec as GcpSpec
 import qualified Test.SshAccessProbeSpec as SshAccessProbeSpec
 import qualified Test.RemoteFileSpec as RemoteFileSpec
+import qualified Test.ScalewaySpec as ScalewaySpec
 import qualified Test.SecretDeliverySpec as SecretDeliverySpec
 import qualified Test.JWTSigningSpec as JWTSigningSpec
 import qualified Test.LedgerSpec as LedgerSpec
@@ -459,6 +460,7 @@ main = JWTSigningSpec.unlessSigningChild . AccountOrderingSpec.unlessAccountChil
             , GcpSpec.tests
             , SshAccessProbeSpec.tests
             , RemoteFileSpec.tests
+            , ScalewaySpec.tests
             , SecretDeliverySpec.tests
             , JWTSigningSpec.tests
             , LedgerSpec.tests

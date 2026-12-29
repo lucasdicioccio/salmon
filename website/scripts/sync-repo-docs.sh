@@ -45,6 +45,7 @@ guide_place() {
     tunnel-first-try) echo "How-tos 230" ;;
     gcp-toy-validation) echo "How-tos 240" ;;
     gcp-real-tests) echo "How-tos 245" ;;
+    scaleway) echo "How-tos 250" ;;
     salmon-apps) echo "Reference 335" ;;
     graph-profiles) echo "Developer_notes 720" ;;
     remote-build) echo "Developer_notes 730" ;;

@@ -85,6 +85,9 @@
   `--ask` nothing is asked: open questions are listed, and `run up` and `run serve --once` exit 75 if they are all that is left.
 * `Salmon.Builtin.Nodes.Gcp.ConsentScreen` (new): Google's consent screen and web client, asked of a person, because no public
   API for them was found.
+* `Salmon.Builtin.Nodes.Scaleway.{Core,Guard,CloudInit,ElasticMetal}` (new, run once against Scaleway): an Elastic Metal
+  server that is there, an operating system on it (erases it; only as the declaration permits, once), and a server that the
+  declaration orders, billed, and deletes. See `resources/scaleway.md`.
 * `run serve --acme-domain NAME` (with `--acme-directory`, `--acme-state-dir`, `--acme-contact`, `--acme-challenge` and
   `--acme-http`): the server orders and renews the certificate of its `--http-tcp` listener, in a binary whose
   `ServeHooks.hookCertificates` (new) is filled, by the new package `salmon-ops-acme`. Other binaries refuse the options.

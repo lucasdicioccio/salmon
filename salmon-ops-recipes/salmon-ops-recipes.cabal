@@ -357,6 +357,8 @@ test-suite salmon-ops-recipes-test
                     , Test.GcpSpec
                     , Test.SshAccessProbeSpec
                     , Test.RemoteFileSpec
+                    , Test.ScalewayFake
+                    , Test.ScalewaySpec
                     , Test.SecretDeliverySpec
                     , Test.PodmanCommandSpec
                     , Test.JWTSigningSpec

@@ -15323,6 +15323,60 @@ deleted by hand or for six months without use, or a wrong secret, is not noticed
 probe; not tried. The secret's shape asks for one word of 16 characters or more that is not a client id: its `GOCSPX-` prefix is
 not documented, so it is not required. **Never run against Google**: neither the console steps, nor a client made by them.
 
+## `Nodes.Scaleway.*`: Scaleway Elastic Metal servers (feature `e20f1e51`)
+
+**Run once against Scaleway** (2026-12-29, below); the failures are Layer 0 only. The guide `resources/scaleway.md` has the sources (read
+2026-12-29; the API reference page itself refuses automated readers) and a table of what they leave open. `Core` is the client,
+`Guard` orders and deletes any product (`Goods`), `ElasticMetal` has the nodes `server`, `installedServer`, `orderedServer`.
+
+**Load-bearing.**
+- **`Answer` keeps "surely nothing happened" (`Missing`, `Refused`, `NotSent`) apart from `Unclear`.** Only the first three
+  let go of the record of an order. A `5xx` is `Unclear` also when its text is a refusal (`503` "cloud-init is not supported on this
+  offer" is on record; `prepareInstall` refuses it first, by the offer's `cloud-init` tag), a `404` counts only in Scaleway's own JSON, and `409`/`408` are unclear.
+- **`Core.sendOnce` makes a manager per request.** `http-client` sends a request again, `POST` included, when a *kept* connection
+  turns out closed (`managerRetryableException`). A shared manager would order twice. `ConnectionFailure` and
+  `ConnectionTimeout` are thrown before anything is written, which is what makes them `NotSent`.
+- **The record is claimed (exclusive create, `fsync`, directory too) before the order leaves**, and the list is read again under
+  the claim. A record with no marked server in the list never leads to an order; only a person removes it. The mark
+  alone would order twice when the list is behind (the control property shows it).
+- **`judge` is the only way to `NotOrdered`**, and `NotOrdered` the only way to an order. A namesake without the mark is
+  `Doubtful`: it may be ours with its tag taken off.
+- **`ensureDeleted` reads the server by id just before** and wants the mark on that answer. It clears the record only after a
+  `404`.
+- **`Erase` names the server and what is on it**, so it stops fitting once used; the record of the install covers somebody
+  putting the old system back. `install: null` does not say that the disks are empty, hence `NoListedOs` has to be said.
+- **A server that cannot be parsed makes the list unclear**: `tags` and `install` are read strictly, since "no tags" orders
+  and "no install" erases.
+- A server's JSON has its rescue password and its cloud-init document in it: no answer is ever shown, `Server` and `Call` have
+  their own `Show`, and Scaleway's `message` is dropped when it quotes the key or a line of the document (and always on `401`/`403`).
+- The cloud-init document is sent with `PATCH` before the install (the install's own `user_data` is deprecated), never
+  after. A server that holds one the declaration does not know is not installed.
+- `ServerOrder` is not `Doubtful` about billing: a switch to monthly by hand is reported (`LeftAlone`), nothing else.
+
+**Choices where the documentation is silent**: a commitment, a protection or a scheduled deletion stops `down`; no commitment is ever
+sent; paid licences and images with passwords are refused; an order refused with a `5xx` needs a person.
+
+**Run (2026-12-29).** `Test.ScalewaySpec` against `Test.ScalewayFake` (a stand-in with a state, whose answers have the shape of
+Scaleway's published recordings, corrected after the real run) and a small HTTP server on the test machine: 45 cases, all
+green. Four properties run a thousand histories each, of passes whose every request may be lost, answered with an error, or be the
+last thing salmon does (also around the record's writes). Each guard was then taken out in turn, 19 of them (the offer's
+`cloud-init` tag, two cases; the pending record,
+the settled one, the namesake, letting go of the record when unclear or when interrupted, the mark in the list and on the last read,
+protection and commitment, `5xx` as unclear, the proxy's `404`, the server and the system named by `Erase`, the install's record,
+"differences install nothing", the unknown document, a short list, quoting, one manager per request): every one broke at least one case. Shared
+managers did not at first: the test counted connections, not requests.
+
+**Run for real (2026-12-29)**, once, from a small program on these nodes (not in the repository), against `api.scaleway.com`, with a
+key limited to one Project: `orderedServer` up (an hourly `EM-A116X-SSD`, Ubuntu 24.04 with a `Reachable` document, 10 min 8 s),
+up again (nothing sent), `orderedServerAddress`, ssh and `sudo` as the document's user; `server` and `installedServer` over it
+(Debian 13, another document, 9 min 48 s), up again (nothing sent), ssh again; `orderedServer` up (`LeftAlone`: the system, the
+document); down (404 within 21 s), down again. Nothing failed on the way, so **no real failure was seen**: lost answers, refusals,
+`5xx`, a list that is behind, a failed install, `NoListedOs`/`UnlistedOs`, monthly orders, held servers and `Deferred` after an order
+are Layer 0 only. What the run taught: `install.status` is `completed` one to three minutes before ssh answers (so a
+`Readiness.waitUntil` belongs between the order and what uses the machine; the node does not probe, since salmon's machine may have
+no route); `ips` is empty until the delivery; `ping_status` is up during an install and can be `unknown` on a machine that answers;
+offers carry a `cloud-init` tag, per zone. The guide has the times and the cost.
+
 ## `SreBox.SsoFront`: a sign-in front (Google, GitHub, OIDC) for a unix socket or a TCP address (feature `c4ca2f37`)
 
 oauth2-proxy as a `Quadlet.Container`, in front of `run serve --http PATH` (or any HTTP service on a unix socket),
