@@ -319,7 +319,14 @@ tunnel edge). Nothing renders differently. What is load-bearing:
   mounts the directory at the same path.
 - `WG.client` still has no check and no such refusal (`PinnedEgress`, `WireGuardVpn.clientVpn`): the same gap there.
 
-@@RUN@@
+**Run (2026-12-30, on a build machine):** `Test.WireGuardServerSpec`: cases, properties, a stand-in for `wg` that records its arguments, and
+at Layer 2 (rootless podman, Alpine, a real interface) `run up` after a re-creation, a key taken away, another port and another key file,
+each with nothing but the server node applied where the peers were still there, plus the supervisor under `serve` repairing an interface
+deleted and one re-created by hand. That test also shows `wg set` quoting a spoilt key file, the reason for `refuseKeyFile`.
+`Test.WireGuardMeshVmsSpec` re-creates the interface by hand between its two guests, with the real `hostOp`. The experimental package was
+built and its Layer 0 tunnel tests ran. **Not run:** the tunnel's Layer 2 tests, which need images nobody had built there, so the edge
+without its own check has not been seen repairing its interface; `serverVpn` against a host; a site in a namespace, but for one that does
+not exist; an Ubuntu host with AppArmor's `wg` profile.
 
 **`Routes.route`'s `Ref` is `(destination, device, via)`** (the destination as rendered: `default` or the raw
 network, so `Default` and `RawNetwork "default"` are one site). It used to be `(device, via)`, so two routes over one
