@@ -1,6 +1,7 @@
 # A tunnel desk: an agents-exe session shows its app with one tool call
 
-Status: design, nothing built. The first slice waits for the owner's answers to the questions at the end.
+Status: design, nothing built. The owner answered the questions at the end on 2026-12-30, all as recommended; cards 1 and 2
+are next.
 
 Asked for by the owner on 2026-12-30: let an agent that runs in an agents-exe container show the app it wrote, with as
 little ceremony as possible, and without a tunnel token that could leak from the container.
@@ -259,16 +260,18 @@ saved after.
 | 5 | The hub's log without queries for experiments; a limit of connections per page | small | |
 | 6 | `show` also starts the app, given a command: one call in all | small | 2 |
 
-## 9. Questions for the owner
+## 9. Decided by the owner (2026-12-30)
 
-1. **Which machine first?** Recommended: a laptop (case A), since the hub's software does not change. If your agents
+Each question got the recommended answer.
+
+1. **Which machine first?** A laptop (case A), since the hub's software does not change. If your agents
    are on the hub's machine, cards 3 and 4 are what you are waiting for, and they follow directly.
-2. **A registered domain for these pages, used for nothing else?** Recommended: yes, before anybody but you looks at a
+2. **A registered domain for these pages, used for nothing else?** Yes, before anybody but you looks at a
    page. For a first try alone, the present one will do.
-3. **How long, and how many?** Recommended: 4 hours by default, 24 at most, one page per session, two per machine.
+3. **How long, and how many?** 4 hours by default, 24 at most, one page per session, two per machine.
    Each page holds one of the containers that may run at once, so raise that number (`running`) by two where the
    memory allows.
-4. **Pages without a sign-in?** Recommended: no, and no option for it. A person who wants something public uses
+4. **Pages without a sign-in?** No, and no option for it. A person who wants something public uses
    `salmon-publish`.
 
 ## Where this departs from the first idea
