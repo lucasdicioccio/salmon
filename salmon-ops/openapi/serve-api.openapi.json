@@ -3319,6 +3319,156 @@
           "why"
         ]
       },
+      "Serve_journal": {
+        "type": "object",
+        "properties": {
+          "stream": {
+            "const": "serve"
+          },
+          "kind": {
+            "const": "journal"
+          },
+          "path": {
+            "type": "string",
+            "description": "The journal's file."
+          },
+          "live": {
+            "type": "integer",
+            "description": "Declarations in force."
+          },
+          "retiring": {
+            "type": "integer",
+            "description": "Declarations retired whose nodes are still being taken down."
+          },
+          "unrecorded": {
+            "type": "integer",
+            "description": "Changes that are not in the file: a restart now would not know them."
+          },
+          "why": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why they are not."
+          },
+          "bytes": {
+            "type": "integer",
+            "description": "The size of the file."
+          },
+          "waiting": {
+            "type": "boolean",
+            "description": "Whether nothing converges by itself yet: the declarations made at the start are not all in."
+          }
+        },
+        "required": [
+          "stream",
+          "kind",
+          "path",
+          "live",
+          "retiring",
+          "unrecorded",
+          "why",
+          "bytes",
+          "waiting"
+        ],
+        "description": "Only with `--journal`: said after a `status`."
+      },
+      "Serve_journal-replayed": {
+        "type": "object",
+        "properties": {
+          "stream": {
+            "const": "serve"
+          },
+          "kind": {
+            "const": "journal-replayed"
+          },
+          "path": {
+            "type": "string",
+            "description": "The journal's file."
+          },
+          "new": {
+            "type": "boolean",
+            "description": "There was no file."
+          },
+          "live": {
+            "type": "integer",
+            "description": "Declarations in force."
+          },
+          "retiring": {
+            "type": "integer",
+            "description": "Declarations retired whose nodes are still being taken down."
+          },
+          "cut": {
+            "type": "boolean",
+            "description": "Its last line was cut short, and dropped."
+          }
+        },
+        "required": [
+          "stream",
+          "kind",
+          "path",
+          "new",
+          "live",
+          "retiring",
+          "cut"
+        ],
+        "description": "Only with `--journal`: what the loop starts from."
+      },
+      "Serve_journal-failed": {
+        "type": "object",
+        "properties": {
+          "stream": {
+            "const": "serve"
+          },
+          "kind": {
+            "const": "journal-failed"
+          },
+          "path": {
+            "type": "string",
+            "description": "The journal's file."
+          },
+          "error": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "stream",
+          "kind",
+          "path",
+          "error"
+        ],
+        "description": "Only with `--journal`: a change could not be recorded. The loop goes on and tries again with the next one."
+      },
+      "Serve_journal-reconciled": {
+        "type": "object",
+        "properties": {
+          "stream": {
+            "const": "serve"
+          },
+          "kind": {
+            "const": "journal-reconciled"
+          },
+          "label": {
+            "type": "string"
+          },
+          "retired": {
+            "type": "integer",
+            "description": "Declarations of the label's earlier documents that its first document after a restart does not have, retired."
+          },
+          "kept": {
+            "type": "integer",
+            "description": "Those that stay because something in the document could not be declared."
+          }
+        },
+        "required": [
+          "stream",
+          "kind",
+          "label",
+          "retired",
+          "kept"
+        ],
+        "description": "Only with `--journal` and `--follow`."
+      },
       "Follow_following": {
         "type": "object",
         "properties": {
@@ -4062,6 +4212,18 @@
           },
           {
             "$ref": "#/components/schemas/Serve_certificate"
+          },
+          {
+            "$ref": "#/components/schemas/Serve_journal"
+          },
+          {
+            "$ref": "#/components/schemas/Serve_journal-replayed"
+          },
+          {
+            "$ref": "#/components/schemas/Serve_journal-failed"
+          },
+          {
+            "$ref": "#/components/schemas/Serve_journal-reconciled"
           }
         ],
         "description": ""
@@ -4260,6 +4422,9 @@
               "$ref": "#/components/schemas/Certificate"
             },
             "description": "One per name, only from a server that gets its own certificates."
+          },
+          "journal": {
+            "$ref": "#/components/schemas/Journal"
           }
         },
         "required": [
@@ -4377,6 +4542,52 @@
           "why"
         ],
         "description": "Where the certificate of one name stands, on a server that gets its own (`--acme-domain`)."
+      },
+      "Journal": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The journal's file."
+          },
+          "live": {
+            "type": "integer",
+            "description": "Declarations in force."
+          },
+          "retiring": {
+            "type": "integer",
+            "description": "Declarations retired whose nodes are still being taken down."
+          },
+          "unrecorded": {
+            "type": "integer",
+            "description": "Changes that are not in the file: a restart now would not know them."
+          },
+          "why": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why they are not."
+          },
+          "bytes": {
+            "type": "integer",
+            "description": "The size of the file."
+          },
+          "waiting": {
+            "type": "boolean",
+            "description": "Whether nothing converges by itself yet: the declarations made at the start are not all in."
+          }
+        },
+        "required": [
+          "path",
+          "live",
+          "retiring",
+          "unrecorded",
+          "why",
+          "bytes",
+          "waiting"
+        ],
+        "description": "Where the journal stands (`--journal`)."
       },
       "HistoryResponse": {
         "type": "object",

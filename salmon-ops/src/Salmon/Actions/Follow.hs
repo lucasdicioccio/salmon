@@ -143,6 +143,7 @@ module Salmon.Actions.Follow (
     Occasion (..),
     follower,
     followerWith,
+    followerJournaled,
     gated,
     newMode,
     newApplied,
@@ -168,7 +169,7 @@ import Data.Char (isAlphaNum)
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
-import Data.Maybe (catMaybes, maybeToList)
+import Data.Maybe (catMaybes, isJust, maybeToList)
 import Data.Set (Set)
 import qualified Data.Set as Set
 import Data.Text (Text)
@@ -700,9 +701,24 @@ appliedDocuments applied = do
 -- | The producer, on the system clock and seeded from the wall clock (so
 -- that two hosts started together draw different jitter). See 'followerWith'.
 follower :: Reporter Report -> Scheduler.Poke -> IORef Serve.Mode -> IORef (Map Label Applied) -> Follow -> IO () -> Producer
-follower r pk mode applied follow primed = Producer $ \inbox -> do
+follower = followerJournaled Nothing
+
+{- | 'follower' for a loop with a journal ('Serve.serveJournaled'), given the
+labels the journal knows ('Serve.journaledLabels'). Three things differ:
+
+  * a label's document ends with a 'Serve.DocumentTaken', even one with
+    nothing in it, so that what its documents before the restart declared,
+    and the first one that can be declared whole does not have, is retired;
+  * a label the journal knows is not replayed from the cache when the
+    registry does not answer: the loop already has what its last document
+    declared, and the cached one may be the one before it. Nothing is
+    declared or retired then, and the mode is 'Serve.Replay' all the same;
+  * the first round is followed by a 'Serve.Settle'.
+-}
+followerJournaled :: Maybe (Set Text) -> Reporter Report -> Scheduler.Poke -> IORef Serve.Mode -> IORef (Map Label Applied) -> Follow -> IO () -> Producer
+followerJournaled journaled r pk mode applied follow primed = Producer $ \inbox -> do
     seed <- fromIntegral . (`div` 1000) . fromEnum <$> getPOSIXTime
-    produceInto (followerWith r (Scheduler.systemClock pk) (Scheduler.mkRng seed) mode applied follow primed) inbox
+    produceInto (followerOn journaled r (Scheduler.systemClock pk) (Scheduler.mkRng seed) mode applied follow primed) inbox
 
 {- | The producer. One round runs synchronously before the given action
 (meant to release the standard-input producer, see 'gated'), and whatever it
@@ -715,20 +731,26 @@ given: the system's, or a test's. The thread never sends an 'Eof': a
 registry that goes quiet is not the loop ending.
 -}
 followerWith :: Reporter Report -> Scheduler.Clock -> Scheduler.Rng -> IORef Serve.Mode -> IORef (Map Label Applied) -> Follow -> IO () -> Producer
-followerWith r clock rng mode applied follow primed = Producer $ \inbox -> do
+followerWith = followerOn Nothing
+
+-- | 'followerWith', and 'followerJournaled' on the clock given.
+followerOn :: Maybe (Set Text) -> Reporter Report -> Scheduler.Clock -> Scheduler.Rng -> IORef Serve.Mode -> IORef (Map Label Applied) -> Follow -> IO () -> Producer
+followerOn journaled r clock rng mode applied follow primed = Producer $ \inbox -> do
     runReporter r (Following (registryName follow.followRegistry) follow.followLabels follow.followSchedule)
     st <- Fetcher applied <$> newIORef Map.empty <*> newIORef Set.empty <*> newIORef Map.empty
     cached <- loadCache
     replayed <- forM follow.followLabels $ \lbl -> do
         outcome <- fetchOne r follow st lbl
         case (outcome, Map.lookup lbl cached) of
+            (Scheduler.Failed, _) | maybe False (Set.member (labelText lbl)) journaled -> pure True
             (Scheduler.Failed, Just (c, doc)) -> do
                 modifyIORef' st.fetcherSeen (Map.insert lbl (Seen Nothing c.cachedDigest doc.docId doc.docSeeds doc.docPublished c.cachedBytes))
                 runReporter r (Replayed lbl doc.docId c.cachedDigest)
                 pure True
             _ -> pure False
     when (or replayed) $ writeIORef mode Serve.Replay
-    injectPending r follow st inbox
+    injectPending (isJust journaled) r follow st inbox
+    when (isJust journaled) $ atomically (writeTChan inbox (Settle (Origin "follow")))
     primed
     now <- Scheduler.clockNow clock
     Scheduler.run
@@ -736,7 +758,7 @@ followerWith r clock rng mode applied follow primed = Producer $ \inbox -> do
         clock
         Scheduler.Hooks
             { Scheduler.hookFetch = round_ st >>= \o -> deferred st o >> answered o >> pure o
-            , Scheduler.hookInject = injectPending r follow st inbox
+            , Scheduler.hookInject = injectPending (isJust journaled) r follow st inbox
             , Scheduler.hookBackoff = \n us -> runReporter r (Backoff n us)
             }
         (Scheduler.start follow.followSchedule rng now)
@@ -897,8 +919,8 @@ without a declaration. Nothing to inject writes nothing. Each label's
 document is then written to the cache, if there is one — after the batch
 is in the inbox, since a cache that cannot be written must not hold the
 injection back. -}
-injectPending :: Reporter Report -> Follow -> Fetcher -> TChan Line -> IO ()
-injectPending r follow st inbox = do
+injectPending :: Bool -> Reporter Report -> Follow -> Fetcher -> TChan Line -> IO ()
+injectPending journaled r follow st inbox = do
     seen <- atomicModifyIORef' st.fetcherSeen (\s -> (Map.empty, s))
     writeIORef st.fetcherFresh Set.empty
     unless (Map.null seen) $ do
@@ -920,11 +942,13 @@ injectPending r follow st inbox = do
                                 , provDocument = s.seenId
                                 , provDigest = s.seenDigest.unDigest
                                 }
+                    -- for a loop with a journal: see 'followerJournaled'
+                    taken = [(origin, DocumentTaken) | journaled]
                  in if null ups && null downs
-                        then (NoDiff lbl s.seenId s.seenDigest, [])
+                        then (NoDiff lbl s.seenId s.seenDigest, taken)
                         else
                             ( Injected lbl s.seenId s.seenDigest (length ups) (length downs)
-                            , [(origin, cmd) | cmd <- fmap (entryCommand Add lbl) ups ++ fmap (entryCommand Remove lbl) downs]
+                            , [(origin, cmd) | cmd <- fmap (entryCommand Add lbl) ups ++ fmap (entryCommand Remove lbl) downs] ++ taken
                             )
             (reports, cmds) = fmap concat (unzip (fmap perLabel (Map.toList seen)))
         writeIORef st.fetcherApplied upcoming

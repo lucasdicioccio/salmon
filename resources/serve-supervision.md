@@ -630,6 +630,47 @@ cannot be written is reported and the batch goes in regardless; the cache
 never takes the loop down. Without the flag nothing is cached, and a restart
 against an unreachable registry declares nothing, as before.
 
+### Across a restart: `--journal`
+
+`--journal FILE` keeps what is declared, however it was: typed, sent over a
+socket or HTTP, or fetched. It is off without the option.
+
+```
+$ my-salmon run serve --journal /var/lib/my-salmon/journal
+serve: journal: 2 declaration(s) from before
+```
+
+- **Only declarations are kept.** How far each node is, is found out again by the
+  first pass, from its `check`. `supervise`, `autoconverge` and `pause` are not
+  remembered either: a restarted loop has them as its flags say.
+- **It is written before anything acts on it.** A `down`, `only` or `clear` that
+  was cut short, or whose teardown failed, is taken up again by the next start.
+- **With `--follow`**, what a label's documents declared before the restart and
+  its first document after it does not have is taken down, unless another label
+  or somebody typing asked for it too. Nothing converges before that first round
+  is over. If the registry is away, nothing is retired, and the journal is used
+  rather than the cached document. If a seed of the document cannot be declared,
+  nothing is retired until a document that can. A label you no longer follow
+  keeps its declarations, and the start says so.
+- **`--up-directive`** is declared at each start as before. One that you take off
+  the command line stays declared: `history` has its words, `clear` or `only`
+  retires it.
+- **`status`** has a line for it (also in `GET /status`, not in the status sink).
+  If the file could not be written the loop goes on and says `NOT RECORDED`, and
+  the next change writes everything that is missing.
+- **It does not start** when the file is damaged, is another program's, has a
+  directive this binary cannot read, can be read by others, or is open in
+  another process. Nothing is touched then. The message has the line and the
+  reason, and quotes nothing of the file. Repair it, or move it away and declare
+  again. A last line that was cut short by a crash is dropped, and said. If you
+  renamed the program, change the name in the file's first line.
+- **The file** is `0600` and may hold what your seeds hold. Its directory must
+  exist. Beside it is `FILE.lock`, and `FILE.tmp` for a moment while it is rewritten,
+  which keeps it at about twice what is declared.
+- With `--once`, what is declared from before converges in the one pass: if there
+  is any, standard input is not read.
+- It does not go with `--follow-switch`.
+
 ### A document that brings its own binary: `--follow-switch`
 
 A document can only say what its follower's binary knows. With `--follow-switch
@@ -670,7 +711,8 @@ restarted.
   document on.
 - `kill -HUP` of the follower is then a `fetch`.
 - **Take away first, switch second**: what the old document declared and the new
-  one does not is left on the machine by a switch, as by any restart.
+  one does not is left on the machine by a switch, as by a restart without
+  `--journal` (which `--follow-switch` is refused with).
 
 `salmon-init-locally bootstrap --follow ... --follow-switch` installs a service
 that does this, so the binary sent first can be a small one.

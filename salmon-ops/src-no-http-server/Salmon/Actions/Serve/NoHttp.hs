@@ -17,6 +17,7 @@ module Salmon.Actions.Serve.NoHttp (
     serverObserver,
     serverBinaryStatus,
     serverCertificates,
+    serverJournal,
     serverProducer,
     serverReporters,
     serverFollowReporter,
@@ -29,6 +30,7 @@ import Salmon.Actions.Serve (BinaryStatus, Producer, Mode)
 import Salmon.Actions.Serve.Certificate (CertificateStatus)
 import qualified Salmon.Actions.Serve.Events as Events
 import Salmon.Actions.Serve.HttpBind
+import Salmon.Actions.Serve.Journal (JournalStatus)
 import Salmon.Reporter (Reporter)
 
 -- | No value: without the flag there is no server to hand anything.
@@ -45,6 +47,9 @@ serverBinaryStatus s = case s of {}
 
 serverCertificates :: Server -> IO [CertificateStatus] -> IO ()
 serverCertificates s = case s of {}
+
+serverJournal :: Server -> IO JournalStatus -> IO ()
+serverJournal s = case s of {}
 
 serverProducer :: Server -> Producer
 serverProducer s = case s of {}

@@ -60,6 +60,7 @@ module Salmon.Reporter.Tagged (
     nodeStateValue,
     binaryValue,
     certificateValue,
+    journalValue,
     epochValue,
     originValue,
 ) where
@@ -82,6 +83,7 @@ import qualified Salmon.Actions.Follow as Follow
 import qualified Salmon.Actions.Follow.Scheduler as Scheduler
 import qualified Salmon.Actions.Serve as Serve
 import qualified Salmon.Actions.Serve.Certificate as Certificate
+import qualified Salmon.Actions.Serve.Journal as Journal
 import qualified Salmon.Actions.UpDown as UpDown
 import qualified Salmon.Actions.Upkeep as Upkeep
 import Salmon.Builtin.Extension (Extension (..))
@@ -473,6 +475,11 @@ instance ToJSON Serve.Report where
             Serve.SinkFailed path err -> [kind "sink-failed", "path" .= path, "error" .= err]
             Serve.BinaryReport b -> kind "binary" : binaryPairs b
             Serve.CertificateReport c -> kind "certificate" : certificatePairs c
+            Serve.JournalReport j -> kind "journal" : journalPairs j
+            Serve.JournalReplayed path new live retiring cut ->
+                [kind "journal-replayed", "path" .= path, "new" .= new, "live" .= live, "retiring" .= retiring, "cut" .= cut]
+            Serve.JournalFailed path why -> [kind "journal-failed", "path" .= path, "error" .= why]
+            Serve.JournalReconciled lbl retired kept -> [kind "journal-reconciled", "label" .= lbl, "retired" .= retired, "kept" .= kept]
 
 -------------------------------------------------------------------------------
 
@@ -539,6 +546,24 @@ certificatePairs c =
 -- in @GET \/status@ and in the status sink's document.
 certificateValue :: Certificate.CertificateStatus -> Value
 certificateValue = object . certificatePairs
+
+{- | Where the journal stands. Every key is there each time, @null@ for what
+there is nothing to say of.
+-}
+journalPairs :: Journal.JournalStatus -> [(Key, Value)]
+journalPairs j =
+    [ "path" .= j.statusPath
+    , "live" .= j.statusLive
+    , "retiring" .= j.statusRetiring
+    , "unrecorded" .= j.statusUnrecorded
+    , "why" .= j.statusWhy
+    , "bytes" .= j.statusBytes
+    , "waiting" .= j.statusWaiting
+    ]
+
+-- | 'journalPairs' as an object of its own: @journal@ in @GET \/status@.
+journalValue :: Journal.JournalStatus -> Value
+journalValue = object . journalPairs
 
 scheduleValue :: Scheduler.Config -> Value
 scheduleValue cfg =

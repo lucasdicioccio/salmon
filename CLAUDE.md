@@ -199,7 +199,7 @@ my-salmon run up --ask              # ask a person the open questions; without i
 my-salmon run questions | answer NAME ...
 my-salmon run serve [--listen PATH] [--http PATH] [--http-tcp HOST:PORT --tls-cert F --tls-key F --token-file F]
                     [--acme-domain NAME --acme-directory URL --acme-state-dir DIR ...]   # instead of --tls-cert/--tls-key
-                    [--follow REGISTRY --label L ... [--follow-key K.pub --follow-cache D --follow-switch D]] [--status-sink PATH|URL] [--json]
+                    [--follow REGISTRY --label L ... [--follow-key K.pub --follow-cache D --follow-switch D]] [--journal FILE] [--status-sink PATH|URL] [--json]
 ```
 
 `serve` reads seeds as lines: `up|only|down <seed args>`, `clear`, `converge`, `supervise on|off`,
@@ -215,6 +215,7 @@ Details for each are in `resources/module-notes.md` under the same names.
 |---|---|---|
 | Per-node state machines, upkeep, supervision | `Actions/{Concurrent,Upkeep,Serve}.hs`, `Op/{Status,Mailbox,Supervision}.hs` | `specs/per-node-state-machines*.md`, `resources/serve-supervision.md` |
 | serve socket, HTTP, events, web UI, TLS, its own certificate | `Actions/Serve/{Socket,Http,Events,StatusSink,Certificate}.hs`, `salmon-ops-acme/`, `salmon-ops/ui/`, `Client/` | `specs/generic-server.md` |
+| Declarations kept across a restart of `serve` (`--journal`) | `Actions/Serve/Journal.hs` | `specs/pull-mode.md`, `resources/serve-supervision.md` |
 | Pull mode (registries, scheduler, cache, signatures, a document naming its binary) | `Actions/Follow.hs`, `Actions/Follow/` | `specs/pull-mode.md` |
 | Guarded risky operations (preconditions, park, hold siblings) | `Builtin/Guarded.hs`, `Op/Guard.hs` | `specs/pg-patroni.md` |
 | Asking a person (questions, answers, `--ask`); Google's consent screen | `Builtin/Question.hs`, `Actions/Ask.hs`, `Op/Question.hs`, `Nodes/Gcp/ConsentScreen.hs` | `specs/prompting-a-person.md` |

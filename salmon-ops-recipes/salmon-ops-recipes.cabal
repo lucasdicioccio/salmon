@@ -457,6 +457,7 @@ test-suite salmon-ops-recipes-test
                     , Test.ServeEventsSpec
                     , Test.ServeHttpSpec
                     , Test.ServeJsonLogSpec
+                    , Test.ServeJournalSpec
                     , Test.ServeModelSpec
                     , Test.ServeSocketSpec
                     , Test.ServeSpec

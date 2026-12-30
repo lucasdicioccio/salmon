@@ -18,9 +18,10 @@ import qualified Data.ByteString.Lazy as LBysteString
 import Data.Maybe (fromJust, fromMaybe, isJust)
 import Data.Proxy (Proxy (..))
 import Data.Set (Set)
+import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import System.Directory (doesFileExist)
-import System.Environment (getArgs)
+import System.Environment (getArgs, getProgName)
 import System.FilePath (isAbsolute)
 import Data.Either (rights)
 import Data.Text (Text)
@@ -64,6 +65,8 @@ import qualified Salmon.Actions.Serve as Serve
 import qualified Salmon.Actions.Serve.Certificate as Certificate
 import Salmon.Actions.Serve.Certificate (AcmeOptions (..))
 import qualified Salmon.Actions.Serve.Events as Events
+import qualified Salmon.Actions.Serve.Journal as Journal
+import Salmon.Actions.Serve.Journal (Entry (..))
 #ifdef SALMON_HTTP_SERVER
 import qualified Salmon.Actions.Serve.Http as Http
 #else
@@ -360,6 +363,10 @@ data StartupOptions = StartupOptions
     -- ^ 'False' with @--no-supervise@
     , startupDirectives :: ![FilePath]
     -- ^ @--up-directive FILE@, in the order given
+    , startupJournal :: !(Maybe FilePath)
+    -- ^ @--journal FILE@: start from the declarations in it, before any of
+    -- the above, and keep it ("Salmon.Actions.Serve.Journal"). 'Nothing',
+    -- the default, starts from nothing and writes nothing.
     }
     deriving (Eq, Ord, Generic, Show)
 
@@ -368,7 +375,7 @@ instance ToJSON StartupOptions
 
 -- | Supervision on, no directive: what @run serve@ starts with by default.
 noStartup :: StartupOptions
-noStartup = StartupOptions True []
+noStartup = StartupOptions True [] Nothing
 
 {- | The serve-command lines 'StartupOptions' stands for, in the order they
 run: @supervise off@ first, so that nothing a directive brings up is tended
@@ -613,6 +620,14 @@ runCommandParser =
                         <> Options.Applicative.metavar "FILE"
                         <> Options.Applicative.help
                             "Declare the directive JSON in FILE before reading any input, as a first `up-directive FILE` would (repeatable, in order; converged at once unless --no-autoconverge). The file must exist at start-up. With --once the first directive's pass is the one pass: later directives and stdin are not read."
+                    )
+                )
+            <*> optional
+                ( strOption
+                    ( long "journal"
+                        <> Options.Applicative.metavar "FILE"
+                        <> Options.Applicative.help
+                            "Remember what is declared, in FILE (made if missing, private to you, one process at a time), and start from it: declarations are up again after a restart, and one whose teardown was cut short is taken down. With --follow, what a label's document no longer has when serve comes back is retired. A FILE that cannot be read stops the start. Not remembered: supervise, autoconverge, pause, resume. Not with --follow-switch."
                     )
                 )
     tcpOptionsP =
@@ -1245,6 +1260,11 @@ execCommandOrSeedHooked hooks serveR r rewrites0 genBase traceBase cmd = do
             _ -> hPutStrLn stderr "run serve-check: nothing to check without --follow-switch" >> exitFailure
         (Run serving@(RunServe maxConcurrency startup noAutoConverge fmt followDir labels followOptions listen http eventsRing sinkOptions tcpOptions httpReadOnly wins overrideWins once linger acmeOptions)) -> do
             reportByLine
+            -- a binary that is given up has to be able to go back to its own
+            -- last document, and may not know what the newer one recorded
+            when (isJust startup.startupJournal && isJust followOptions.followSwitch) $ do
+                hPutStrLn stderr "--journal does not go with --follow-switch: the binary before could not read what a newer one recorded, if it had to come back"
+                exitFailure
             -- first of all: with --follow-switch this may become another
             -- program, which starts from here again
             chosen <- launchChosen serving
@@ -1393,6 +1413,22 @@ execCommandOrSeedHooked hooks serveR r rewrites0 genBase traceBase cmd = do
                                   Follow.followVerify = if isJust switch then verifier else maybe id Follow.checkingDocuments hooks.hookDocument verifier
                                 , Follow.followElect = Switch.elect <$> switch
                                 }
+            -- before any listener is up, and held until the process ends
+            journaled <- forM startup.startupJournal $ \path -> do
+                program <- getProgName
+                opened <- Serve.openJournaled path (Text.pack program) :: IO (Either Text (Serve.Journaled directive))
+                case opened of
+                    Left why -> do
+                        hPutStrLn stderr ("--journal " <> path <> ": " <> Text.unpack why)
+                        hPutStrLn stderr "Not starting: nothing was declared, applied or taken down. Mend the file, or move it away to start with nothing declared (what it had declared then stays as it is, and nobody looks after it)."
+                        exitFailure
+                    Right j -> do
+                        let followed = Set.fromList labels
+                            orphans = Map.fromListWith (+) [(l, 1 :: Int) | (e, _) <- Serve.journaledEntries j, e.entryLive, l <- Set.toList e.entryLabels, Set.notMember l followed]
+                        forM_ (Map.toList orphans) $ \(l, n) ->
+                            hPutStrLn stderr ("serve: journal: " <> show n <> " declaration(s) of " <> Text.unpack l <> ", which is not followed any more, stay in force until taken down (see `history`)")
+                        pure j
+            known <- traverse Serve.journaledLabels journaled
             let follow = snd <$> following
                 switching = fst =<< following
             -- the fetcher's first round is in the inbox before standard
@@ -1439,8 +1475,10 @@ execCommandOrSeedHooked hooks serveR r rewrites0 genBase traceBase cmd = do
                   producersWith followR more =
                       startupFirst $ case follow of
                           Nothing -> stdinPs <> more
-                          Just f -> Follow.follower followR pk modeVar appliedVar f (putMVar gate ()) : map (Follow.gated gate) stdinPs <> more
-                  startupFirst ps = case (startupLines startup, hooks.hookFirstLines) of
+                          Just f -> Follow.followerJournaled known followR pk modeVar appliedVar f (putMVar gate ()) : map (Follow.gated gate) stdinPs <> more
+                  -- with a journal, what it replays converges once the
+                  -- start-up lines are in, and the first round if there is one
+                  startupFirst ps = case (startupLines startup, hooks.hookFirstLines <> [Serve.Settle (Serve.Origin "startup") | isJust journaled, not (isJust follow)]) of
                       ([], []) -> ps
                       (ls, firsts) -> firstLinesProducer ls firsts (putMVar startupGate ()) : map (Follow.gated startupGate) ps
                   firstLinesProducer ls firsts primed =
@@ -1495,11 +1533,14 @@ execCommandOrSeedHooked hooks serveR r rewrites0 genBase traceBase cmd = do
                         -- a socket to the client whose command it belongs to
                         nodeLogR = maybe id (\srv nr -> reportBoth nr (Http.serverNodeLogReporter srv)) mserver (Tagged.nodeLogStream tagged)
                         saidR = maybe id (\listener sr -> reportBoth sr (Socket.listenerNodeLogReporter listener)) mlistener (contramap Serve.attributed nodeLogR)
+                    forM_ journaled $ \j ->
+                        forM_ mserver (`Http.serverJournal` Journal.journalStatus (Serve.journaledFile j))
                     forM_ switching $ \sw -> do
                         Switch.switchReporter sw (runReporter followR . Follow.Binary)
                         forM_ mserver (`Http.serverBinaryStatus` (Just <$> Switch.switchStatus sw))
                     void . maybe id (ordering serveR') certificates $
-                        Serve.serveSayingEnding
+                        Serve.serveJournaled
+                            journaled
                             (fromMaybe (if once then Serve.AfterFirstPass else Serve.UntilQuit) hooks.hookEnding)
                             (if overrideWins then Window.noWindows else Window.windowsAt (rights (map Window.parseWindow wins)))
                             saidR

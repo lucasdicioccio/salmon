@@ -37,6 +37,7 @@ import qualified Salmon.Actions.Follow as Follow
 import qualified Salmon.Actions.Follow.Scheduler as Scheduler
 import qualified Salmon.Actions.Serve as Serve
 import qualified Salmon.Actions.Serve.Certificate as Certificate
+import qualified Salmon.Actions.Serve.Journal as Journal
 import qualified Salmon.Actions.Serve.StatusSink as StatusSink
 import qualified Salmon.Actions.UpDown as UpDown
 import qualified Salmon.Builtin.NodeLog as NodeLog
@@ -327,6 +328,15 @@ serveGoldens =
         , Tagged.FromServe (Serve.CertificateReport (Certificate.CertificateStatus "salmon.example.org" Certificate.CertificateFailed (Just (read "2027-01-31 10:00:00 UTC")) (Just (read "2027-01-01 10:02:00 UTC")) (Just "refused")))
         , "{\"kind\":\"certificate\",\"name\":\"salmon.example.org\",\"state\":\"failed\",\"valid_until\":\"2027-01-31T10:00:00Z\",\"next_attempt\":\"2027-01-01T10:02:00Z\",\"why\":\"refused\"}"
         )
+    ,
+        ( "Serve.JournalReport"
+        , Tagged.FromServe (Serve.JournalReport (Journal.JournalStatus "/var/lib/salmon/journal" 3 1 2 (Just "disk full") 1024 True))
+        , "{\"kind\":\"journal\",\"path\":\"/var/lib/salmon/journal\",\"live\":3,\"retiring\":1,\"unrecorded\":2,\"why\":\"disk full\",\"bytes\":1024,\"waiting\":true}"
+        )
+    , ("Serve.JournalReport (well)", Tagged.FromServe (Serve.JournalReport (Journal.JournalStatus "/j" 0 0 0 Nothing 47 False)), "{\"kind\":\"journal\",\"path\":\"/j\",\"live\":0,\"retiring\":0,\"unrecorded\":0,\"why\":null,\"bytes\":47,\"waiting\":false}")
+    , ("Serve.JournalReplayed", Tagged.FromServe (Serve.JournalReplayed "/j" False 3 1 True), "{\"kind\":\"journal-replayed\",\"path\":\"/j\",\"new\":false,\"live\":3,\"retiring\":1,\"cut\":true}")
+    , ("Serve.JournalFailed", Tagged.FromServe (Serve.JournalFailed "/j" "disk full"), "{\"kind\":\"journal-failed\",\"path\":\"/j\",\"error\":\"disk full\"}")
+    , ("Serve.JournalReconciled", Tagged.FromServe (Serve.JournalReconciled "web" 2 0), "{\"kind\":\"journal-reconciled\",\"label\":\"web\",\"retired\":2,\"kept\":0}")
     ,
         ( "Serve.QueryReport"
         , Tagged.FromServe (Serve.QueryReport [(fixtureRef, tendedState), (otherRef, untendedState)] (Set.singleton fixtureRef) (Set.singleton otherRef) paths)
@@ -656,6 +666,10 @@ _serveCovered rep = case rep of
     Serve.SinkFailed{} -> ()
     Serve.BinaryReport{} -> ()
     Serve.CertificateReport{} -> ()
+    Serve.JournalReport{} -> ()
+    Serve.JournalReplayed{} -> ()
+    Serve.JournalFailed{} -> ()
+    Serve.JournalReconciled{} -> ()
 
 _followCovered :: Follow.Report -> ()
 _followCovered rep = case rep of

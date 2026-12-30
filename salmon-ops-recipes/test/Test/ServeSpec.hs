@@ -471,7 +471,7 @@ startupFlagsParse = do
     assertEqual "no flag, nothing run first" CommandLine.noStartup none
     assertEqual "no flag, no line" [] (CommandLine.startupLines none)
     both <- parsed ["serve", "--up-directive", "b c.json", "--no-supervise", "--up-directive", "a.json"]
-    assertEqual "parsed" (CommandLine.StartupOptions False ["b c.json", "a.json"]) both
+    assertEqual "parsed" (CommandLine.StartupOptions False ["b c.json", "a.json"] Nothing) both
     assertEqual
         "supervise off first, then each directive in order"
         ["supervise off", "up-directive 'b c.json'", "up-directive 'a.json'"]
@@ -492,7 +492,7 @@ startupLinesRunFirst =
     withTempDir $ \root -> do
         let directivePath = root </> "it's a directive.json"
         LByteString.writeFile directivePath (encode (Spec (root </> "files") ["a"]))
-        let opts = CommandLine.StartupOptions False [directivePath]
+        let opts = CommandLine.StartupOptions False [directivePath] Nothing
         (serveReporter, readServeReports) <- capture
         (nodeReporter, _) <- capture
         gate <- newEmptyMVar
@@ -1614,7 +1614,7 @@ onceWithUpDirective =
             second = root </> "second.json"
         LByteString.writeFile first (encode (Spec (root </> "files") ["a"]))
         LByteString.writeFile second (encode (Spec (root </> "files") ["b"]))
-        let opts = CommandLine.StartupOptions True [first, second]
+        let opts = CommandLine.StartupOptions True [first, second] Nothing
         (serveReporter, readServeReports) <- capture
         gate <- newEmptyMVar
         w <-

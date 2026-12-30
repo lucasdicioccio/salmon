@@ -237,8 +237,9 @@ parsing = do
             ["--acme-domain", "a.example.org", "--acme-domain", "b.example.org", "--acme-contact", "ops@example.org", "--acme-directory", "https://acme.example.org/dir", "--acme-state-dir", "/var/lib/salmon-acme", "--acme-challenge", "http-01", "--acme-http", "0.0.0.0:80"]
 
 {- | The descriptions of @run serve --help@ without the @--acme-*@ entries, by
-hash. The text is that of the version before them (its help options are not
-touched by the change that added these). Another option's text changing is a reason to change
+hash; and without @--journal@, which came later. The text is that of the
+version before them (its help options are not touched by the changes that
+added these). Another option's text changing is a reason to change
 the hash here; one of these entries is not.
 -}
 helpUnchanged :: Assertion
@@ -252,7 +253,7 @@ helpUnchanged = case Opt.execParserPure Opt.defaultPrefs (Opt.info (CLI.runComma
     _ -> assertFailure "no help"
   where
     dropAcme (l : ls)
-        | "  --acme-" `isPrefixOf` l = dropAcme (dropWhile ("     " `isPrefixOf`) ls)
+        | any (`isPrefixOf` l) ["  --acme-", "  --journal "] = dropAcme (dropWhile ("     " `isPrefixOf`) ls)
         | otherwise = l : dropAcme ls
     dropAcme [] = []
     helpHash = "b07d35b98d3118f46eeba3247c03480396278dac3aa8fb8175228537c83853c7"
