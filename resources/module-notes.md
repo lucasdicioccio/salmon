@@ -301,6 +301,26 @@ references them), and a Debian stable guest has 2.41, so the fixture would not l
 the Postgres specs is in the same position. Building the fixture where the guest's libc is (a container of the guest's
 suite) or a guest suite at least as new as the build host is what a first real run needs.
 
+**`WG.server` checks its key and port (card `7b88618e`).** It had no `check`, so under `serve` it parked after one pass, and an
+interface re-created behind it came back without its private key, on a random port, for good. `checkServerVia` asks `wg show IF
+listen-port` and `public-key`, then `wg pubkey` with the key file on its standard input; `serverVerdict` is the pure decision.
+**Behaviour change:** `run up` no longer re-applies a satisfied node, for every caller (`WireGuardMesh`, `WireGuardVpn.serverVpn`, the
+tunnel edge). Nothing renders differently. What is load-bearing:
+
+- `Failure`: no interface, no key, another port, another key than the file's. `Unknown`: no `wg`, not permitted, output that does not
+  parse, or an interface with a key and a file that is missing or holds none (nothing to compare with; `serve` leaves the interface
+  alone, the key node reports the missing file). `run up` applies on both, so it fails where it did.
+- A port declared 0 is not compared: the kernel picks one, and comparing would re-apply for ever.
+- Never `wg show IF dump` or `private-key`. Error output is dropped, and no reason quotes a key, public ones included, so that even a
+  `wg pubkey` that repeated its input could not put it in a report.
+- `up` refuses a key file that is there and holds no key (`refuseKeyFile`), before `wg` runs. `wg set` quotes a malformed file in its
+  error message, which `CommandFailed` carries into the report; and with an empty file it takes the key away and succeeds.
+- The key file is read from salmon's file system even when `wg` runs elsewhere through `serverVia`'s wrapper: a test in a container
+  mounts the directory at the same path.
+- `WG.client` still has no check and no such refusal (`PinnedEgress`, `WireGuardVpn.clientVpn`): the same gap there.
+
+@@RUN@@
+
 **`Routes.route`'s `Ref` is `(destination, device, via)`** (the destination as rendered: `default` or the raw
 network, so `Default` and `RawNetwork "default"` are one site). It used to be `(device, via)`, so two routes over one
 device and gateway collided in the fold: a mesh host reaching an exit router kept `128.0.0.0/1` and dropped `0.0.0.0/1`
@@ -2421,20 +2441,16 @@ restarted). A `run up` that fails before the end leaves the unit stopped until a
 (said in the root's notes). `problems` refuses a state directory whose socket path passes 100 bytes, installing only.
 The turnup file has no key to turn it off.
 
-**`wg-server` gets a check, on the edge only (`serverChecked`).** `WG.server` has no check (`Immaterial`), so under
-`run serve` it parks after its first pass. The first Layer 2 run of F10 showed the consequence: after `ip link del
-wg-tun` the loop re-created the interface (its check) and re-added the peer (its check), but the interface had no
-private key and a random listen port, and the kit never handshook again. `serverChecked` replaces that one node's check
-(ref `wg-server IFACE`) with `wg show IFACE listen-port`/`public-key` against the declared port and `wg pubkey` of the
-key file (read at check time, given on a pipe; `serverVerdict` is the pure part; public keys only in its reasons). It
-also changes the edge's `run up`: a satisfied `wg set` is no longer re-run each pass. **Not fixed in `WG.server`
-itself** (adding a check changes every caller's `run up`, a decision): every other `WG.server` caller under `run serve`
-(`WireGuardMesh.hostOp` on a host spoke) has the same gap.
+**`wg-server`'s check** was the edge's own (`serverChecked`) until `WG.server` got one for every caller (card `7b88618e`, see
+"`WG.server` checks its key and port"). The edge has no wrapper around the hub any more. The first Layer 2 run of F10 had shown why it is
+needed: after `ip link del wg-tun` the loop re-created the interface and the peer, but the interface had no private key and a random
+port, and the kit never handshook again. One answer changed: a missing key file is `Unknown` on this node (it was `Failure`); the key
+node still answers `Failure`.
 
 **Run (F10, 2026-12-12, the author's workstation, podman 5.7, kernel 7.0):** Layer 0, `Test.TunnelEdgeSpec` (10 new
 cases: no role and tending fold the same; installing keeps every edge node's description and orders edge root, binary
 and directive before the unit and the guard; the unit's lines; the directive file decodes back to the tending spec; the
-field's JSON; `needsApplying`; `standingDown` and `serverChecked` change no help/notes/edges; the socket refusal;
+field's JSON; `needsApplying`; `standingDown` and `serverChecked` (since removed) change no help/notes/edges; the socket refusal;
 `serverVerdict`) and `Test.TunnelTurnupSpec` (1: the turnup sends `install`, and its unit's file decodes as `DirEdge`
 of the tending spec). Layer 2, `Test.TunnelLayer2Spec` extended (see there); the whole experimental suite, 170 tests, passing with the ACME and tunnel Layer 2 cases running. Built through a local project file
 (`packages: salmon-core salmon-ops salmon-ops-recipes salmon-ops-recipes-experimental`, `constraints: kitchen-sink
@@ -3790,7 +3806,7 @@ address otherwise (seen: `.2`, then `.105`), and the zone and `join.json` carry 
 7. The serve unit is active and enabled after the passes (each pass that changed something restarted it: `edge-0` and
    `edge-1` list `salmon-tunnel-tun.service` among their restarts).
 8. `ip link del wg-tun`: the loop re-created it with its key, port and peer in 6 s, and the page came back through it.
-   Before `serverChecked` the interface came back keyless on a random port and the page never did.
+   Before `wg-server` had a check the interface came back keyless on a random port and the page never did.
    8b. (Feature `133a1b15`, 2026-12-18, the whole case passing alone in 609 s on the author's workstation, podman 5.7,
    kernel 7.0, `salmon-tunnel` built from the branch.) `nft delete table inet tunnel_tun` under the loop: the table
    (marked again), its `microdns-web` chain and the web-port drop were back in 2 s, from the table's and the chain's
@@ -3872,7 +3888,7 @@ keeps"):
 - `run down` leaves the interface `wg-tun` (with its private key, listening, no peer) and the nft table
   `tunnel_tun` with its `microdns-web` drop: `WG.iface`, `WG.server` and `Nft.rule` have no `down`, as
   `specs/wireguard-mesh.md` section 2 says. Spec 5.2 asks only for the peers, which go. Whether the edge should delete
-  its interface and table on `run down` (an edge-local `down`, like `serverChecked`) is the owner's call.
+  its interface and table on `run down` (an edge-local `down`) is the owner's call.
   **Decided (escalation `3ca836a5`, option B) and done in feature `fbe643eb`**: see "`SreBox.TunnelEdge`", "What
   `run down` deletes last". The mesh's own table `mesh_wg-tun` (its input chain on the interface) still has no
   `down` and stays; it matches nothing once the interface is gone. Not decided.

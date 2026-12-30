@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+* `SreBox.WireGuardMesh`, `SreBox.WireGuardVpn.serverVpn`: under `run serve` an interface that was re-created gets its private key and
+  port back. **`run up` no longer runs `wg set` for them when both are in place** (`WireGuard.server`'s new `check`, `salmon-ops`).
 * **`SreBox.LlmServer`: a key file emptied after `run up` no longer opens the server at its next start.** The service looks at the file
   before each start and does not start without a key; the journal says why. **The drop-in `salmon-llm-NAME.service.d/salmon.conf` changes,
   so the next `run up` restarts the language model once.**

@@ -645,10 +645,14 @@ serverVerdict port shownPort shownKey fileKey
     , port /= 0
     , p /= port =
         Failure ("listen-port is " <> Text.pack (show p) <> ", not " <> Text.pack (show port))
+    | WgSays (Just k) <- shownKey
+    , Just declared <- fileKey
+    , k /= declared =
+        Failure "the interface's key is not the key file's"
     | WgSays _ <- shownPort
-    , WgSays (Just k) <- shownKey
-    , Just declared <- fileKey =
-        if k == declared then Success else Failure "the interface's key is not the key file's"
+    , WgSays (Just _) <- shownKey
+    , Just _ <- fileKey =
+        Success
     | otherwise = Unknown
 
 {- | Throws when the file can be read and holds no private key, naming the
