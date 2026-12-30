@@ -740,6 +740,8 @@ A mail server for sending only: programs log in over TLS, each with its own
 account, password, sender addresses and limit an hour. It signs with its own
 DKIM keys and delivers to the receivers, or through a mail company. Nobody
 sends without a login. The guide is [mail-server.md](mail-server.md).
+`config stack` sets up a program and its database with it, from one file:
+[mail-stack.md](mail-stack.md).
 
 ```sh
 salmon-mail-server config keys --file server.json | sudo salmon-mail-server run up

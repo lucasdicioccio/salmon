@@ -12431,6 +12431,66 @@ name, open port 25 or mail company; IPv6; a machine that is restarted with mail 
 certificate renewed by an ACME client. The owner postponed the first real message (2026-12-31); it needs a domain, a mailbox, and a
 machine that may use port 25 and has a reverse name (the guide, "The first real message").
 
+## `SreBox.MailStack`: a program with its database and its account on a mail server, from one file (feature `a96a9752`)
+
+The guide is `resources/mail-stack.md`; the command is `salmon-mail-server config stack`. It is `mailServerWith`, the `Postgres` nodes and
+a service of `SreBox.Recipes`, put in order; what is new is the file of variables and the database's password.
+
+- **The account is added to the mail server's declaration** (`serverOf`), so `keys`, `records` and `google-dns` take a `stack.json` too.
+- **The file of variables** (`/etc/salmon-stack/NAME/environment`, root's, 0600) is compared with what both password files say now. A
+  changed password is a file newer than the service's start, and `systemdServiceReading` restarts for that: no digest anywhere. The files
+  with the passwords are root's as well: the program has no use for them.
+- **`Recipes.recipesAfter`** puts nodes under each service and under the look at its `env_file`, which would otherwise be looked at
+  before it is written. **`mailServerWith`** puts nodes between the DKIM keys and the wait for DNS. With an empty list both render
+  what they did: `Test.MailServerSpec` has the hashes, taken on the commit before.
+- **The DNS records are a `Deferred`**: the public key is known once the keys are made. So `run tree` shows one node for them.
+- **The database's password is made before the login and the database.** Either of them without that file is somebody else's: refused.
+  Neither has a `down`.
+- **`fill` does not look again at what it put in**: a password may have `{user}` in it. `quoted` is for systemd's reading of an
+  environment file, where `"`, `\`, `` ` `` and `$` are escaped inside double quotes. podman reads such a file otherwise: a container
+  would need a form of its own.
+- **No container**: `Recipes.Container` has no way to the host's loopback, where Postgres is.
+
+**Run (2026-12-30).** `Test.MailStackSpec` (Layer 0, properties included) and `Test.MailStackLabSpec`: 7 cases on the closed networks of
+`Test.MailServerLabSpec`, with the real Postgres, Postfix, Dovecot, rspamd and policyd-rate-limit of Debian 13 and a real microdns. The
+program is `test/mail/program.py`, a stand-in for projectz's server: the same variables, read once, `AUTH LOGIN` only, the certificate
+and its name checked, half a configuration refused. gcloud is a stand-in too; microdns serves what it is told. Each thing below was
+taken out by itself, and the lab then ran its first case and the one the removal is about (only the first, where one is named):
+
+| Out | Failed in the lab | Failed in Layer 0, of 15 |
+|---|---|---|
+| the host is `127.0.0.1` and not the name on the certificate | first | 1 |
+| `SMTP_TLS` is `none` | first | 2 |
+| the DNS records are not written | first | 1 |
+| the DNS records do not wait for the keys | first | 1 |
+| the service does not wait for the file of variables | first | 1 |
+| the file does not wait for the mail server | first | 1 |
+| the file does not wait for the database | first | 1 |
+| the login and the database do not wait for their password | not run | 1 |
+| the file is not compared, only looked for | changed password | 0 |
+| the service is not restarted for the file | changed password | 2 |
+| values are not quoted | any characters | 2 |
+| the password in a URL is not encoded | any characters | 1 |
+| what was put in is looked at again | any characters | 2 |
+| somebody else's database or login is not refused | somebody else's | 0 |
+| `run up` does not look whether the program stays up | somebody else's (half a configuration) | 0 |
+| `run down` leaves the file | `run down` | 0 |
+| the file can be read by all | first, and secrets: the node that writes it refuses | 0 |
+| what is written is printed | secrets | 0 |
+| the service has no account of its own | first, and secrets: it does not start | 2 |
+| each of the nine refusals of a declaration | not run | 1 each; the port 2 |
+
+The nine: what `SreBox.Recipes` and `SreBox.MailServer` refuse, a port besides 587 and 465, a name Postgres has, a variable with a
+strange name, one in both `env` and `variables`, a line break, an unknown `{word}`, our own file as `env_file`.
+
+A plain `scripts/remote-build.sh --vm` run **skips** the lab, as nothing here builds microdns. Debian's container image empties apt's
+cache after each install (`docker-clean`); the lab's image takes that out, because Postgres and the mail server are installed apart.
+
+**Left by a refusal**: a stack that is refused at its database has already written its drop-in (`salmon-app-NAME.service.d`).
+
+**Never tried**: delivery to any mailbox outside the test network, so no real domain, receiver or public DNS, Google's included;
+projectz itself; an upgrade of the program; `run serve`. The first real message is postponed, as for the mail server above.
+
 ## `SreBox.PublicSites` and `salmon-sites`: small projects and kitchen-sink sites behind one nginx (card `46704d46`, items 1 and 2)
 
 `salmon-sites config sites --file sites.json [--only NAME] | sudo salmon-sites run up|down`, in the experimental package,
