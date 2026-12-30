@@ -10,9 +10,12 @@ they belong:
 > $t records --file server.json                               # there too: the DNS records, to paste
 > $t config google-dns --file server.json > dns.json          # there too; run up where gcloud is
 > $t config server --file server.json | sudo $t run up        # on the server
+> $t config stack --file stack.json | sudo $t run up          # there: the server, a database and a program
+
+Where a @server.json@ is asked for, a @stack.json@ ("SreBox.MailStack") will do.
 
 @records --json@ is what @salmon-microdns-zone config zone --records@ takes.
-The guide is "resources\/mail-server.md".
+The guides are "resources\/mail-server.md" and "resources\/mail-stack.md".
 -}
 module MailServer (
     main,
@@ -24,6 +27,7 @@ module MailServer (
 
 import Data.Aeson (FromJSON (..), ToJSON (..))
 import qualified Data.Aeson as Aeson
+import qualified Data.Aeson.KeyMap as KeyMap
 import qualified Data.ByteString.Lazy as LByteString
 import Data.Text (Text)
 import qualified Data.Text as Text
@@ -42,6 +46,7 @@ import Salmon.Op.Track (Track (..))
 import Salmon.Reporter (reportPrint)
 import SreBox.MailSending.Dns (MailDns (..), dnsProblems, forPasting, googleOp, mailRecords)
 import SreBox.MailServer
+import SreBox.MailStack (Stack, mailStackOp, serverOf, stackProblems)
 
 main :: IO ()
 main = do
@@ -64,6 +69,7 @@ main = do
 -- | The declaration's file; the part to apply says where.
 data Seed
     = SeedServer FilePath
+    | SeedStack FilePath
     | SeedKeys FilePath
     | SeedGoogleDns FilePath
     deriving (Eq, Show)
@@ -74,6 +80,7 @@ instance ParseRecord Seed where
         combo =
             hsubparser $
                 command "server" (info (SeedServer <$> file) (progDesc "the whole server, run up there as root"))
+                    <> command "stack" (info (SeedStack <$> file) (progDesc "the whole server, and a program with its database and its account, run up there as root"))
                     <> command "keys" (info (SeedKeys <$> file) (progDesc "only its DKIM keys, run up there as root: the DNS records need them first"))
                     <> command "google-dns" (info (SeedGoogleDns <$> file) (progDesc "the records in a zone of Google's DNS: made on the server, run up where gcloud is"))
 
@@ -82,6 +89,7 @@ file = strOption (long "file" <> metavar "PATH" <> help "the declaration (JSON)"
 
 data Directive
     = Server MailServer
+    | Stack_ Stack
     | Keys MailServer
     | -- | the domain, and its records with the public keys
       GoogleDns Text MailDns
@@ -93,6 +101,10 @@ instance ToJSON Directive
 configure :: Configure IO Seed Directive
 configure = Configure $ \seed -> case seed of
     SeedServer path -> Server <$> declaration path
+    SeedStack path -> do
+        s <- decoded path
+        refusing (stackProblems s)
+        pure (Stack_ s)
     SeedKeys path -> Keys <$> declaration path
     SeedGoogleDns path -> do
         m <- declaration path
@@ -102,9 +114,15 @@ configure = Configure $ \seed -> case seed of
 
 declaration :: FilePath -> IO MailServer
 declaration path = do
-    m <- either (\why -> fail (path <> ": " <> why)) pure =<< Aeson.eitherDecodeFileStrict path
+    v <- decoded path
+    m <- case v of
+        Aeson.Object o | KeyMap.member "mail_server" o -> serverOf <$> decoded path
+        _ -> decoded path
     refusing (serverProblems m)
     pure m
+
+decoded :: (FromJSON a) => FilePath -> IO a
+decoded path = either (\why -> fail (path <> ": " <> why)) pure =<< Aeson.eitherDecodeFileStrict path
 
 -- | The records, with the public keys that are on this machine.
 withKeys :: MailServer -> IO MailDns
@@ -120,5 +138,6 @@ refusing ps = if null ps then pure () else fail (Text.unpack (Text.intercalate "
 program :: Track' Directive
 program = Track $ \d -> case d of
     Server m -> mailServerOp reportPrint m
+    Stack_ s -> mailStackOp reportPrint Core.gcloud s
     Keys m -> signingKeysOp reportPrint m
     GoogleDns domain dns -> googleOp reportPrint Core.gcloud domain dns

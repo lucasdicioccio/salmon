@@ -18,6 +18,7 @@ extra-source-files: test/fixtures/*.txt
                     test/mail/Containerfile
                     test/mail/client.py
                     test/mail/lab.py
+                    test/mail/program.py
                     clickhouse-toy/migrations/*.sql
 
 source-repository head
@@ -389,6 +390,7 @@ test-suite salmon-apps-test
                     , Test.GcpToySpec
                     , Test.MailSendingLabSpec
                     , Test.MailServerLabSpec
+                    , Test.MailStackLabSpec
                     , Test.MigratorSpec
                     , Test.PgBackupSpec
                     , Test.QemuPgHaToySpec
@@ -421,7 +423,7 @@ test-suite salmon-apps-test
     -- puts both binaries on the PATH of `cabal test`, for the opt-in real-GCP
     -- tier (Test.GcpLive); it runs them as children, with an environment of its own.
     -- And salmon-machine, for Test.SmallMachineNetworkSpec, salmon-database-worker for Test.DatabaseWorkerSpec,
-    -- the last three for Test.MailSendingLabSpec and Test.MailServerLabSpec
+    -- the last three for Test.MailSendingLabSpec, Test.MailServerLabSpec and Test.MailStackLabSpec
     build-tool-depends: salmon-apps:salmon-gcp-toy, salmon-apps:salmon-cloudrun, salmon-apps:salmon-machine, salmon-apps:salmon-database-worker
                       , salmon-apps:salmon-mail-sending, salmon-apps:salmon-microdns-zone, salmon-apps:salmon-mail-server
     ghc-options:      -Wall

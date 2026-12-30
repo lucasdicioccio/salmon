@@ -11,7 +11,24 @@ tried with a real receiver. Skipped loudly as "Test.MailSendingLabSpec" is.
 The cases share the containers, one after the other; each first applies the
 declaration it needs.
 -}
-module Test.MailServerLabSpec (tests) where
+module Test.MailServerLabSpec (
+    tests,
+
+    -- * The containers, for "Test.MailStackLabSpec"
+    Net (..),
+    startNet,
+    stopNet,
+    names,
+    usualNames,
+    reversed,
+    usual,
+    publishOnly,
+    arrives,
+    passes,
+    messageOf,
+    with,
+    tries,
+) where
 
 import Control.Concurrent (threadDelay)
 import Control.Exception (SomeException, onException, try)
@@ -44,7 +61,7 @@ tests :: TestTree
 tests =
     testGroup
         "salmon-mail-server"
-        [ withResource startNet stopNet $ \get ->
+        [ withResource (startNet "salmon-mailsrv-") stopNet $ \get ->
             inOrderTestGroup "a mail server, in containers with no way out (Layer 2)" [testCase name (get >>= either skipped (told act)) | (name, act) <- cases]
         ]
   where
@@ -75,8 +92,9 @@ data Net = Net
 containers :: [String]
 containers = ["dns", "resolver", "server", "fresh", "client", "provider", "receiver", "stranger"]
 
-startNet :: IO (Either String Net)
-startNet = do
+-- | With the beginning of the containers' names.
+startNet :: String -> IO (Either String Net)
+startNet prefix = do
     given <- lookupEnv "SALMON_TEST_MICRODNS_BIN"
     microdns <- maybe (findExecutable "microdns") (pure . Just) given
     found <- (<> [("microdns", microdns)]) <$> mapM (\b -> (,) b <$> findExecutable b) ["podman", "salmon-mail-server", "salmon-microdns-zone"]
@@ -87,7 +105,7 @@ startNet = do
                 Left why -> pure (Left why)
                 Right () -> do
                     pid <- getProcessID
-                    let name = "salmon-mailsrv-" <> show pid
+                    let name = prefix <> show pid
                         binaries = concat [["-v", path <> ":/opt/" <> b <> ":ro"] | (b, Just path) <- drop 1 found]
                     (runs, _, why) <- readProcessWithExitCode "podman" (["run", "--rm", "--network", "none"] <> binaries <> [image, "sh", "-ec", "/opt/salmon-mail-server config --help; /opt/salmon-microdns-zone config --help; ! ldd /opt/microdns | grep 'not found' >&2"]) ""
                     if runs /= ExitSuccess

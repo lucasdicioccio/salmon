@@ -1,8 +1,10 @@
-# The machines of Test.MailSendingLabSpec and Test.MailServerLabSpec. Everything they need is in here: they run on a network with no way out.
+# The machines of Test.MailSendingLabSpec, Test.MailServerLabSpec and Test.MailStackLabSpec. Everything they need is in here: they run on a network with no way out.
 FROM docker.io/library/debian:trixie
-RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+# docker-clean empties apt's cache after an install, and there is more than one
+RUN rm -f /etc/apt/apt.conf.d/docker-clean \
+    && apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       systemd systemd-sysv dbus procps iproute2 openssl ca-certificates bind9-dnsutils netcat-openbsd libgmp10 libffi8 libnuma1 libstdc++6 zlib1g \
-      python3-aiosmtpd python3-authheaders python3-dkim python3-spf python3-dnspython \
-    && DEBIAN_FRONTEND=noninteractive apt-get install -y --download-only postfix libsasl2-modules dovecot-core rspamd policyd-rate-limit
-COPY lab.py client.py /usr/local/lib/
+      python3-aiosmtpd python3-authheaders python3-dkim python3-spf python3-dnspython python3-psycopg2 \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --download-only postfix libsasl2-modules dovecot-core rspamd policyd-rate-limit postgresql postgresql-client
+COPY lab.py client.py program.py /usr/local/lib/
 CMD ["/sbin/init"]

@@ -20,13 +20,14 @@ one after the other.
 module Test.MailSendingLabSpec (
     tests,
 
-    -- * For Test.MailServerLabSpec
+    -- * For Test.MailServerLabSpec and Test.MailStackLabSpec
     Lab (..),
     about,
     awaiting,
     buildImage,
     digestsOf,
     events,
+    fakeGcloud,
     field,
     finallyDo,
     image,
