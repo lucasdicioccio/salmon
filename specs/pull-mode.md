@@ -367,8 +367,9 @@ the bytes. Where they come from is not trusted. Rules:
   and why it was not taken), on the socket, over HTTP and in the status sink.
 
 Not covered: what the old document declared and the new one does not is left
-behind by the switch, as by any restart (no `World` journal); retire it with a
-document for the old binary first. A binary that starts and hangs in its first
+behind by the switch, as by a restart without `--journal` (which `--follow-switch`
+is refused with, see *Persistence* below); retire it with a document for the old
+binary first. A binary that starts and hangs in its first
 pass is not found out. With several labels, one binary applies them all, so
 their documents have to name the same one before it is taken.
 
@@ -383,12 +384,36 @@ their documents have to name the same one before it is taken.
   and looks converged). The fetcher should at minimum cache the last verified
   document on disk and replay it on start; the journal for `World` proper is
   its own item and should land first or alongside.
-  *The cache shipped in milestone 4* (`--follow-cache`); the `World` journal
-  has not, and is still its own item.
+  *The cache shipped in milestone 4* (`--follow-cache`), and the journal after
+  it: `run serve --journal FILE`, off without the option.
   **Decided (owner, 2026-09-26):** the `World` journal records the *declarations*
   only (which seeds are live), appended before each pass. Convergence states and
   `Upkeep` tallies are not journaled: each node's `check` re-derives them on the
   first pass after a restart. `--follow-cache` stays for fetched documents.
+  **As shipped:**
+  - *A declaration* is the directive a seed evaluated to, with its words and
+    origin. No node and no `Ref` is in the file; the binary that reads it
+    expands the directives again.
+  - *A seed retired while the loop was down.* The first document a label
+    answers with is compared with what the journal says its documents declared.
+    What it does not have, and nobody else asked for (another label, somebody
+    typing), is retired. Nothing converges and no machine tends before that
+    first round is over, so it is not brought up first.
+  - *A teardown cut short.* A `down`, `only` or `clear` is recorded as
+    *retiring* before its pass, and leaves the file once its nodes are down. The
+    next start finishes it.
+  - *The registry away at the start.* Nothing is retired, and for a label the
+    journal knows the journal is used, not the cached document: a crash between
+    the two writes leaves the cache with the document before.
+  - *A file that cannot be read* ends the start, with the line and the reason,
+    and nothing touched: an empty start looks converged, and half a file could
+    take down what the other half wants. The one exception is a last line
+    without its line end, which was being written when the process died, before
+    anything was done about it: it is dropped, and said.
+  - *Not remembered*: `supervise`, `autoconverge`, `pause`. They belong to the
+    person at the prompt.
+  - *Not with `--follow-switch`*: a binary put back after a failed trial could
+    find directives of the newer one, which it cannot read, and not start.
 - **`supervise off`/`autoconverge off` typed interactively** should be
   respected by the fetcher — it must not silently re-enable either. The diff
   batch reads the current setting and restores it.

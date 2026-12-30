@@ -571,12 +571,12 @@ subscription (1b).
 One thing survives as a genuine gap. **`World` is an `IORef`**: none of this
 persists across a supervisor *process* restart. The draft's cure was "PID 1
 holds the services, so a supervisor restart re-adopts"; that still holds
-for the *processes*, but the ledger, the convergence states and the tallies
-start from zero. Under pull mode the cached last document replays the
-declarations; the rest is `Standing` guesses from each node's `check`. That
-is acceptable for v1 of an init (a rebooted machine starts from zero too)
-and is the same journal item both companion specs already rank ahead of
-their own work.
+for the *processes*, but the convergence states and the tallies
+start from zero: they are `Standing` guesses from each node's `check`. That
+is acceptable for v1 of an init (a rebooted machine starts from zero too).
+The *declarations* are kept by `run serve --journal FILE` (since shipped, off by
+default; `specs/pull-mode.md`, *Persistence*); under pull mode the cached last
+document replays them too, without what the document before it had.
 
 `worldHistory`'s unbounded growth, the draft's other worry, was fixed on its
 own merits (`885d9f0`): `worldEpochs` keeps only graphs a pass could still

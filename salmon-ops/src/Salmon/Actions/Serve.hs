@@ -133,6 +133,7 @@ module Salmon.Actions.Serve (
     serveSaying,
     serveSayingWith,
     serveSayingEnding,
+    serveJournaled,
     Ending (..),
     quitRefusedText,
     Followed (..),
@@ -144,6 +145,12 @@ module Salmon.Actions.Serve (
     Rest (..),
     Mode (..),
     renderMode,
+
+    -- * The journal
+    Journaled (..),
+    openJournaled,
+    journaledLabels,
+    replayWorld,
 
     -- * Input producers
     Producer (..),
@@ -199,13 +206,14 @@ import Control.Concurrent (forkIO, killThread)
 import Control.Concurrent.STM (TChan, TVar, atomically, isEmptyTChan, newTChanIO, readTChan, writeTChan)
 import Control.Exception (IOException, SomeException, finally, try)
 import Control.Monad (forM_, unless, when)
-import Data.Aeson (FromJSON (..), ToJSON (..), Value, eitherDecode, encode, object, withObject, (.:), (.=))
+import Data.Aeson (FromJSON (..), ToJSON (..), Value, decode, eitherDecode, encode, object, withObject, (.:), (.=))
 import Data.Aeson.Types (parseEither)
+import Data.Bifunctor (first, second)
 import Data.ByteString.Lazy (ByteString)
 import qualified Data.ByteString.Lazy as LByteString
 import Data.Char (isSpace)
 import Data.Foldable (traverse_)
-import Data.Maybe (isJust, isNothing)
+import Data.Maybe (fromMaybe, isJust, isNothing)
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (nub, sortOn)
 import qualified Data.List as List
@@ -223,6 +231,8 @@ import System.Timeout (timeout)
 import qualified Salmon.Actions.Query as Query
 import qualified Salmon.Actions.Concurrent as Concurrent
 import Salmon.Actions.Serve.Certificate (CertificateStatus, renderCertificate)
+import Salmon.Actions.Serve.Journal (Journal, JournalStatus, renderJournal)
+import qualified Salmon.Actions.Serve.Journal as Journal
 import qualified Salmon.Actions.UpDown as UpDown
 import Salmon.Actions.UpDown (Requirement (..))
 -- imported with their field selectors: OverloadedRecordDot only solves
@@ -238,6 +248,7 @@ import Salmon.Op.Dag (Dag)
 import qualified Salmon.Op.Dag as Dag
 import Salmon.Op.Ledger (Ledger)
 import qualified Salmon.Op.Ledger as Ledger
+import Salmon.Op.Ledger (Contribution (..))
 import qualified Salmon.Op.Mailbox as Mailbox
 import Salmon.Op.Reattach (reattaches)
 import Salmon.Op.Ref (Ref, unRef)
@@ -468,6 +479,25 @@ data Tending = Tending
     -- and by a convergence pass, so that no command but @force@,
     -- @recheck@ and a @converge --select@ naming the node undoes a latch
     -- (feature @10b75fd6@). See 'Upkeep.Carried'.
+    , tendingKeeping :: !(Maybe Keeping)
+    -- ^ with a journal ('serveJournaled'), what the loop keeps to write it
+    }
+
+{- | The loop's side of a journal ("Salmon.Actions.Serve.Journal"). -}
+data Keeping = Keeping
+    { keepJournal :: !Journal
+    , keepOwed :: !(IORef Bool)
+    -- ^ a pass was put off until 'Settle', or the replay is still to converge
+    , keepBatch :: !(IORef Bool)
+    -- ^ in a 'Batch': what it declares is recorded in one go, at its end
+    , keepUnsettled :: !(IORef (Map Text (Set ByteString, Set (Either [String] ByteString))))
+    -- ^ by followed label, until its older documents are dealt with
+    -- ('DocumentTaken'): the keys its documents declared in this process,
+    -- and the seeds of theirs that could not be declared
+    , keepSettled :: !(IORef (Set Text))
+    -- ^ the labels for which that is done
+    , keepRefused :: !(IORef Bool)
+    -- ^ the command at hand could not be declared
     }
 
 {- | A representative that lost to the magma's current one, kept for as
@@ -573,6 +603,13 @@ data ServeCommand
       -- loop cannot call into a producer, so it pulls a hook 'serveFollowing'
       -- was given; without one, nothing is being followed and it says so.
       Fetch
+    | -- | everything a followed document asks for has just been declared, the
+      -- document's origin being this command's: with a journal, what the
+      -- label's earlier documents declared and this one does not is retired
+      -- ('Journal.reconcile'), once in a process for each label. Only sent
+      -- by "Salmon.Actions.Follow" ('Salmon.Actions.Follow.followerJournaled');
+      -- without a journal it does nothing. Not spelled by any line of the input language.
+      DocumentTaken
     | -- | @help@\/@help TOPIC@: print the command reference, or (when
       -- 'Just' a recognised 'Topic') a lengthier explanation of just that
       -- one command. 'Nothing', or a topic 'lookupTopic' doesn't recognise,
@@ -773,6 +810,21 @@ data Report
       -- its own ("Salmon.Actions.Serve.Certificate"), and from no other: at
       -- each change, and after a 'StatusReport'
       CertificateReport !CertificateStatus
+    | -- | said after a 'StatusReport' by a loop with a journal
+      -- ("Salmon.Actions.Serve.Journal"), and by no other
+      JournalReport !JournalStatus
+    | -- | what a loop with a journal starts from: the file, whether it is a
+      -- new one, declarations live and declarations still to be taken down,
+      -- whether its last line was cut short (and dropped)
+      JournalReplayed !FilePath !Bool !Int !Int !Bool
+    | -- | the journal could not be written: path, why. The loop goes on, and
+      -- tries again with the next change.
+      JournalFailed !FilePath !Text
+    | -- | the first document of a label after a restart: how many of the
+      -- declarations of the documents before it were retired because it does
+      -- not have them, and how many stay because one of its own could not be
+      -- declared
+      JournalReconciled !Text !Int !Int
     deriving (Show)
 
 -- | Prints 'Report's in a human-readable, one-event-per-block form.
@@ -859,6 +911,23 @@ renderReport rep =
         CertificateReport c -> case renderCertificate c of
             (l : ls) -> ("serve: " <> l) : ls
             [] -> []
+        JournalReport j -> case renderJournal j of
+            (l : ls) -> ("serve: " <> l) : ls
+            [] -> []
+        JournalReplayed path new live retiring cut ->
+            ( "serve: journal "
+                <> Text.pack path
+                <> ": "
+                <> if new
+                    then "there was none; a new one, nothing declared"
+                    else tshow live <> " declaration(s) from before" <> (if retiring > 0 then ", " <> tshow retiring <> " still to be taken down" else "")
+            )
+                : ["serve: its last line was cut short: the command being recorded when the process ended is not in it" | cut]
+        JournalFailed path why ->
+            ("serve: journal " <> Text.pack path <> " COULD NOT BE WRITTEN; a restart would not know what was just declared:") : Text.lines why
+        JournalReconciled lbl retired kept ->
+            ["serve: journal: " <> tshow retired <> " declaration(s) of earlier documents for " <> lbl <> " retired: its document has them no more" | retired > 0]
+                <> ["serve: journal: " <> tshow kept <> " declaration(s) of earlier documents for " <> lbl <> " stay: something in its document could not be declared" | kept > 0]
   where
     statusOrder :: (Ref, NodeState) -> (Direction, Convergence, ShortHand, Text)
     statusOrder (r, st) = (st.nodeDirection, st.nodeConvergence, st.nodeShorthand, unRef r)
@@ -1616,6 +1685,15 @@ data Line
       must not throw. Never read from text.
       -}
       AtRest !Origin !Rest
+    | {- | with a journal: the declarations made at the start are all in (the
+      command line's, a followed registry's first round). Until it is read
+      nothing converges but by a typed @converge@, and nothing is tended, so
+      that what was retired while the loop was down is not brought up once
+      more before the registry has been asked. Then the pass that was put off
+      runs, unless @autoconverge@ is off. Without a journal it does nothing.
+      Never read from text.
+      -}
+      Settle !Origin
     deriving (Show, Eq)
 
 -- | What an 'AtRest' runs. Shown as a name and equal to nothing.
@@ -1949,7 +2027,7 @@ serveObservedWith ::
     IO (World seed directive)
 serveObservedWith windows observe rewrites limit autoConverge0 rAttributed nodeReporterAttributed parseSeed configure program onFetch producers = do
     handling <- newIORef Nothing
-    serveLoop UntilQuit windows observe rewrites limit autoConverge0 handling (stamp handling rAttributed) (stamp handling nodeReporterAttributed) parseSeed configure program onFetch producers
+    serveLoop Nothing UntilQuit windows observe rewrites limit autoConverge0 handling (stamp handling rAttributed) (stamp handling nodeReporterAttributed) parseSeed configure program onFetch producers
   where
     stamp :: IORef (Maybe Origin) -> Reporter (Attributed a) -> Reporter a
     stamp handling = pulls (\rep -> (`Attributed` rep) <$> readIORef handling)
@@ -2056,10 +2134,131 @@ serveSayingEnding ::
     Maybe Followed ->
     [Producer] ->
     IO (World seed directive)
-serveSayingEnding ending windows said observe rewrites limit autoConverge0 rAttributed nodeReporterAttributed parseSeed configure program onFetch producers = do
+serveSayingEnding = serveJournaled Nothing
+
+{- | A journal, read, with what this binary makes of its directives. -}
+data Journaled directive = Journaled
+    { journaledFile :: !Journal
+    , journaledEntries :: [(Journal.Entry, directive)]
+    -- ^ in the order they were declared
+    , journaledNew :: !Bool
+    , journaledCut :: !Bool
+    }
+
+{- | Lock and read the journal at a path, for the program of that name
+('Journal.openJournal'), and decode every directive in it. A 'Left' is a
+reason not to start: whatever is wrong, starting without what the file says
+would look converged, and taking something down on the strength of the rest
+could take down what the unreadable part still wants. Nothing has been
+written then. No reason quotes the file, but for what a directive's own parser
+says, which is what @up-directive@ says of the same directive.
+-}
+openJournaled :: forall directive. (ToJSON directive, FromJSON directive) => FilePath -> Text -> IO (Either Text (Journaled directive))
+openJournaled path program = do
+    opened <- Journal.openJournal path program
+    case opened of
+        Left why -> pure (Left why)
+        Right (j, o) -> case traverse readBack (Map.elems o.openedState.stateEntries) of
+            Left why -> Journal.closeJournal j >> pure (Left why)
+            Right entries -> do
+                let book = Journal.bookOf o.openedState [(e, encode d) | (e, d) <- entries]
+                    kept = book.bookState.stateEntries
+                writeIORef (Journal.journalBook j) book
+                pure (Right (Journaled j [(e', d) | (e, d) <- entries, Just e' <- [Map.lookup e.entryId kept]] o.openedNew o.openedCut))
+  where
+    readBack :: Journal.Entry -> Either Text (Journal.Entry, directive)
+    readBack e = case parseEither parseJSON e.entryDirective of
+        Right d -> Right (e, d)
+        Left err -> Left ("this program cannot read the directive of declaration " <> tshow e.entryId <> ": " <> Text.pack err)
+
+-- | The labels a journal knows: what it says of these stands in for a cached document.
+journaledLabels :: Journaled directive -> IO (Set Text)
+journaledLabels j = (.bookState.stateLabels) <$> readIORef (Journal.journalBook j.journaledFile)
+
+{- | The world a journal's declarations make, nothing converged in it: the
+live ones in the order they were made, then those still to be taken down as
+the retractions they are, which describe no node anybody else has. Also the
+collisions found on the way.
+-}
+replayWorld :: forall seed directive. (ToJSON directive) => Track' directive -> [(Journal.Entry, directive)] -> (World seed directive, [Dag.Conflict Extension])
+replayWorld program entries =
+    let (w, conflicts) = List.foldl' one (emptyWorld, []) (live <> retiring)
+     in (resettle w, conflicts)
+  where
+    (live, retiring) = List.partition ((.entryLive) . fst) (sortOn ((.entryId) . fst) entries)
+    one :: (World seed directive, [Dag.Conflict Extension]) -> (Journal.Entry, directive) -> (World seed directive, [Dag.Conflict Extension])
+    one (w, conflicts) (e, directive) =
+        let gr = evalDeps (run program directive)
+            dag = Dag.foldDag Dag.sameRepresentative gr
+            decl = if e.entryLive then Add else Remove
+            ep =
+                Epoch
+                    { epochId = EpochId w.worldNextId
+                    , epochDeclaration = decl
+                    , epochDirection = declarationDirection decl
+                    , epochOrigin = originOf e.entrySource
+                    , epochTokens = map Text.unpack e.entryWords
+                    , epochSeed = Nothing
+                    , epochDirective = directive
+                    , epochKey = encode directive
+                    , epochGraph = gr
+                    }
+            (w', crossed) = recordWith decl ep dag w
+         in (w', conflicts <> reverse (Dag.dagConflicts dag) <> crossed)
+
+sourceOf :: Origin -> Journal.Source
+sourceOf origin = case origin of
+    Stdin -> Journal.SourceStdin
+    Origin t -> Journal.SourceNamed t
+    Loaded path -> Journal.SourceFile (Text.pack path)
+    Fetched p -> Journal.SourceDocument p.provRegistry p.provLabel p.provDocument p.provDigest
+
+originOf :: Journal.Source -> Origin
+originOf source = case source of
+    Journal.SourceStdin -> Stdin
+    Journal.SourceNamed t -> Origin t
+    Journal.SourceFile path -> Loaded (Text.unpack path)
+    Journal.SourceDocument reg lbl doc dg -> Fetched (Provenance reg lbl doc dg)
+
+{- | 'serveSayingEnding' with a journal ('Nothing': without, which is every
+version of @serve@ before it).
+
+It starts from the declarations in the journal instead of from nothing, and
+records each change to them before the pass that acts on it. Convergence is
+not in the journal: every node starts 'Pending', and its own @check@ says
+whether there is anything to do. A declaration that was being taken down is
+taken down.
+
+__Somebody has to push a 'Settle'__, once the declarations made at the start
+are in: until then the replay does not converge (see there).
+
+What is not remembered: @supervise@, @autoconverge@, @pause@, @resume@. And a
+'ShutdownFullDown' is not recorded: it empties the machine for a shutdown, and
+the declarations are what the next start is to bring back.
+-}
+serveJournaled ::
+    forall seed directive.
+    (ToJSON directive, FromJSON directive) =>
+    Maybe (Journaled directive) ->
+    Ending ->
+    Window.Windows ->
+    Reporter (Attributed NodeLog.Line) ->
+    (IO (World seed directive) -> IO ()) ->
+    [Rewrite Extension] ->
+    Maybe ConcurrencyLimit ->
+    Bool ->
+    Reporter (Attributed Report) ->
+    Reporter (Attributed (UpDown.Report Extension)) ->
+    ([String] -> Either Text seed) ->
+    Configure IO seed directive ->
+    Track' directive ->
+    Maybe Followed ->
+    [Producer] ->
+    IO (World seed directive)
+serveJournaled journaled ending windows said observe rewrites limit autoConverge0 rAttributed nodeReporterAttributed parseSeed configure program onFetch producers = do
     handling <- newIORef Nothing
     NodeLog.withSink (stamp handling said) $
-        serveLoop ending windows observe rewrites limit autoConverge0 handling (stamp handling rAttributed) (stamp handling nodeReporterAttributed) parseSeed configure program onFetch producers
+        serveLoop journaled ending windows observe rewrites limit autoConverge0 handling (stamp handling rAttributed) (stamp handling nodeReporterAttributed) parseSeed configure program onFetch producers
   where
     stamp :: IORef (Maybe Origin) -> Reporter (Attributed a) -> Reporter a
     stamp handling = pulls (\rep -> (`Attributed` rep) <$> readIORef handling)
@@ -2069,6 +2268,7 @@ serveSayingEnding ending windows said observe rewrites limit autoConverge0 rAttr
 serveLoop ::
     forall seed directive.
     (ToJSON directive, FromJSON directive) =>
+    Maybe (Journaled directive) ->
     Ending ->
     Window.Windows ->
     (IO (World seed directive) -> IO ()) ->
@@ -2084,13 +2284,20 @@ serveLoop ::
     Maybe Followed ->
     [Producer] ->
     IO (World seed directive)
-serveLoop ending windows observe rewrites limit autoConverge0 handling r nodeReporter parseSeed configure program onFetch producers = do
-    world <- newIORef emptyWorld
+serveLoop journaled ending windows observe rewrites limit autoConverge0 handling r nodeReporter parseSeed configure program onFetch producers = do
+    let (world0, conflicts0) = maybe (emptyWorld, []) (replayWorld program . journaledEntries) journaled
+    world <- newIORef world0
     observe (readIORef world)
-    tending <- Tending <$> newIORef Nothing <*> newIORef Upkeep.noKept <*> newIORef (ending /= AfterFirstPass) <*> newIORef autoConverge0 <*> newIORef Map.empty <*> newIORef False <*> newIORef Upkeep.noCarried
+    keeping <- traverse (\j -> Keeping (journaledFile j) <$> newIORef (not (null (journaledEntries j))) <*> newIORef False <*> newIORef Map.empty <*> newIORef Set.empty <*> newIORef False) journaled
+    tending <- Tending <$> newIORef Nothing <*> newIORef Upkeep.noKept <*> newIORef (ending /= AfterFirstPass) <*> newIORef autoConverge0 <*> newIORef Map.empty <*> newIORef False <*> newIORef Upkeep.noCarried <*> pure keeping
     inbox <- newTChanIO
     readers <- traverse (\p -> forkIO (produceInto p inbox)) producers
     runReporter r Started
+    forM_ journaled $ \j -> do
+        st <- Journal.journalStatus (journaledFile j)
+        runReporter r (JournalReplayed st.statusPath (journaledNew j) st.statusLive st.statusRetiring (journaledCut j))
+        forM_ conflicts0 $ \c ->
+            runReporter nodeReporter (UpDown.Conflicting c.conflictRef c.conflictKept c.conflictReplaced)
     loop tending world inbox `finally` (stopTending tending world >> traverse_ killThread readers)
     readIORef world
   where
@@ -2120,7 +2327,8 @@ serveLoop ending windows observe rewrites limit autoConverge0 handling r nodeRep
         Which leaves supervision doing exactly what it is for: minding the
         nodes while whoever is driving this loop is not saying anything. -}
         idle <- atomically (isEmptyTChan inbox)
-        when idle (startTending tending world)
+        held <- holding tending
+        when (idle && not held) (startTending tending world)
         line <- atomically (readTChan inbox)
         case line of
             -- another producer hanging up is not a command: nothing is about
@@ -2136,8 +2344,14 @@ serveLoop ending windows observe rewrites limit autoConverge0 handling r nodeRep
                 -- stand down. Waits for anything in flight rather than
                 -- cutting it.
                 stopTending tending world
+                journalSettled tending world
                 case line of
                     Eof _ -> runReporter r Stopped
+                    Settle origin -> do
+                        writeIORef handling (Just origin)
+                        settle tending world
+                        writeIORef handling Nothing
+                        continue True
                     Shutdown origin -> do
                         writeIORef handling (Just origin)
                         standDown tending world
@@ -2186,15 +2400,140 @@ serveLoop ending windows observe rewrites limit autoConverge0 handling r nodeRep
     batch tending world cmds = do
         was <- readIORef (tendingAutoConverge tending)
         writeIORef (tendingAutoConverge tending) False
+        inBatch True
         keepGoing <-
-            runAll cmds `finally` writeIORef (tendingAutoConverge tending) was
-        when (keepGoing && not (null cmds)) (converge tending world Nothing)
+            runAll cmds `finally` (writeIORef (tendingAutoConverge tending) was >> inBatch False)
+        journalSync tending
+        when (keepGoing && not (null cmds)) (convergeUnlessHeld tending world)
         pure keepGoing
       where
+        inBatch b = forM_ (tendingKeeping tending) $ \k -> writeIORef (keepBatch k) b
         runAll [] = pure True
         runAll ((origin, cmd) : rest) = do
+            forM_ (tendingKeeping tending) $ \k -> writeIORef (keepRefused k) False
             go <- stepCommand tending 0 world origin cmd
+            journalTried tending origin cmd
             if go then runAll rest else pure False
+
+    -------------------------------------------------------------------------
+    -- the journal: all of this does nothing without one
+
+    -- | Whether the replay still waits for 'Settle'.
+    holding :: Tending -> IO Bool
+    holding tending = maybe (pure False) (readIORef . Journal.journalHold . keepJournal) (tendingKeeping tending)
+
+    settle :: Tending -> IORef (World seed directive) -> IO ()
+    settle tending world = forM_ (tendingKeeping tending) $ \k -> do
+        writeIORef (Journal.journalHold (keepJournal k)) False
+        owed <- atomicModifyIORef' (keepOwed k) ((,) False)
+        when owed (convergeIfAuto tending world)
+
+    -- | The full pass a declaration is followed by, or a note that it is owed.
+    convergeUnlessHeld :: Tending -> IORef (World seed directive) -> IO ()
+    convergeUnlessHeld tending world = do
+        held <- holding tending
+        if held
+            then forM_ (tendingKeeping tending) (\k -> writeIORef (keepOwed k) True)
+            else converge tending world Nothing
+
+    {- | Bring the file up to the book, before anything acts on it. Not in the
+    middle of a 'Batch', whose end does it. -}
+    journalSync :: Tending -> IO ()
+    journalSync tending = forM_ (tendingKeeping tending) $ \k -> do
+        batching <- readIORef (keepBatch k)
+        unless batching $ do
+            written <- Journal.recordBook (keepJournal k)
+            case written of
+                Right () -> pure ()
+                Left why -> do
+                    st <- Journal.journalStatus (keepJournal k)
+                    runReporter r (JournalFailed st.statusPath why)
+
+    -- | Take over what the ledger says of every declaration, and record it.
+    journalAlign :: Tending -> World seed directive -> IO ()
+    journalAlign tending w = forM_ (tendingKeeping tending) $ \k -> do
+        modifyIORef' (Journal.journalBook (keepJournal k)) (Journal.alignTo (\key -> contribLive <$> Map.lookup key w.worldLedger))
+        journalSync tending
+
+    {- | A machine may have finished taking a node down since the last pass:
+    a declaration that was only waiting for that is over, and is not to be
+    taken down again by the next start. -}
+    journalSettled :: Tending -> IORef (World seed directive) -> IO ()
+    journalSettled tending world = forM_ (tendingKeeping tending) $ \k -> do
+        book <- readIORef (Journal.journalBook (keepJournal k))
+        unless (all (.entryLive) book.bookState.stateEntries) $
+            readIORef world >>= journalAlign tending . resettle
+
+    -- | One declaration: @w1@ is the world with it in.
+    journalDeclared :: Tending -> Epoch seed directive -> World seed directive -> IO ()
+    journalDeclared tending ep w1 = forM_ (tendingKeeping tending) $ \k -> do
+        let fits = (encode <$> (decode ep.epochKey :: Maybe directive)) == Just ep.epochKey
+            up' = ep.epochDirection == TurnUp
+        modifyIORef' (Journal.journalBook (keepJournal k)) $
+            Journal.declareIn
+                Journal.Declared
+                    { Journal.declaredKey = ep.epochKey
+                    , Journal.declaredUp = up'
+                    , Journal.declaredFits = fits
+                    , Journal.declaredSource = sourceOf ep.epochOrigin
+                    , Journal.declaredWords = map Text.pack ep.epochTokens
+                    , Journal.declaredDirective = fromMaybe (toJSON ep.epochDirective) (decode ep.epochKey)
+                    }
+        case ep.epochOrigin of
+            Fetched prov -> unsettled k prov.provLabel (first ((if up' then Set.insert else Set.delete) ep.epochKey))
+            _ -> pure ()
+        journalAlign tending w1
+        unless fits $ do
+            st <- Journal.journalStatus (keepJournal k)
+            runReporter r (JournalFailed st.statusPath "its directive does not read back as itself, so it cannot be recorded")
+
+    -- | What is known of a label's documents in this process, until its
+    -- older ones are dealt with.
+    unsettled :: Keeping -> Text -> ((Set ByteString, Set (Either [String] ByteString)) -> (Set ByteString, Set (Either [String] ByteString))) -> IO ()
+    unsettled k lbl f = do
+        done <- Set.member lbl <$> readIORef (keepSettled k)
+        unless done $ modifyIORef' (keepUnsettled k) (Map.alter (Just . f . fromMaybe (Set.empty, Set.empty)) lbl)
+
+    -- | The command at hand could not be declared.
+    journalRefused :: Tending -> IO ()
+    journalRefused tending = forM_ (tendingKeeping tending) $ \k -> writeIORef (keepRefused k) True
+
+    -- | One command of a batch was run: note a seed of a document that could
+    -- not be declared, and forget it once the document has it no more.
+    journalTried :: Tending -> Origin -> ServeCommand -> IO ()
+    journalTried tending origin cmd = forM_ (tendingKeeping tending) $ \k -> do
+        refused <- readIORef (keepRefused k)
+        let tried decl it = case origin of
+                Fetched prov -> unsettled k prov.provLabel (second ((if refused && declarationDirection decl == TurnUp then Set.insert else Set.delete) it))
+                _ -> pure ()
+        case cmd of
+            Declare decl ws -> tried decl (Left ws)
+            DeclareInline decl _ value -> tried decl (Right (encode value))
+            _ -> pure ()
+
+    {- | See 'DocumentTaken'. Nothing is retired while a seed of the label's
+    document could not be declared: what it stands for may well be what an
+    older declaration is. -}
+    documentTaken :: Tending -> IORef (World seed directive) -> Text -> IO ()
+    documentTaken tending world lbl = forM_ (tendingKeeping tending) $ \k -> do
+      done <- Set.member lbl <$> readIORef (keepSettled k)
+      unless done $ do
+        (fresh, bad) <- Map.findWithDefault (Set.empty, Set.empty) lbl <$> readIORef (keepUnsettled k)
+        let refused = not (Set.null bad)
+        book <- readIORef (Journal.journalBook (keepJournal k))
+        let (book', retired) = Journal.reconcile lbl fresh book
+            n = length retired
+        if refused
+            then do
+                writeIORef (Journal.journalBook (keepJournal k)) (Journal.noteLabel lbl book)
+                when (n > 0) $ runReporter r (JournalReconciled lbl 0 n)
+            else do
+                modifyIORef' (keepSettled k) (Set.insert lbl)
+                modifyIORef' (keepUnsettled k) (Map.delete lbl)
+                writeIORef (Journal.journalBook (keepJournal k)) (Journal.noteLabel lbl book')
+                modifyIORef' world $ \w -> resettle w{worldLedger = foldr Ledger.retract w.worldLedger retired}
+                when (n > 0) $ runReporter r (JournalReconciled lbl n 0)
+        readIORef world >>= journalAlign tending
 
     -------------------------------------------------------------------------
     -- supervision
@@ -2660,6 +2999,8 @@ serveLoop ending windows observe rewrites limit autoConverge0 handling r nodeRep
                         runReporter r (StatusReport mode (filterNodes w sel) (worldPaths w))
                         binary <- maybe (pure Nothing) followedBinary onFetch
                         forM_ binary (runReporter r . BinaryReport)
+                        forM_ (tendingKeeping tending) $ \k ->
+                            runReporter r . JournalReport =<< Journal.journalStatus (keepJournal k)
                         pure True
                     History sel -> do
                         w <- readIORef world
@@ -2688,7 +3029,9 @@ serveLoop ending windows observe rewrites limit autoConverge0 handling r nodeRep
                         pure True
                     Clear -> do
                         w <- readIORef world
-                        writeIORef world (resettle w{worldLedger = Ledger.retractAll w.worldLedger})
+                        let cleared = resettle w{worldLedger = Ledger.retractAll w.worldLedger}
+                        journalAlign tending cleared
+                        writeIORef world cleared
                         runReporter r (Cleared (Ledger.liveCount w.worldLedger))
                         convergeIfAuto tending world
                         pure True
@@ -2724,6 +3067,11 @@ serveLoop ending windows observe rewrites limit autoConverge0 handling r nodeRep
                     Fetch -> do
                         traverse_ followedFetch onFetch
                         runReporter r (FetchRequested (isJust onFetch))
+                        pure True
+                    DocumentTaken -> do
+                        case origin of
+                            Fetched prov -> documentTaken tending world prov.provLabel
+                            _ -> pure ()
                         pure True
 
     -- | Filters 'worldNodes' by a 'Selection', preserving today's exact
@@ -2769,11 +3117,11 @@ serveLoop ending windows observe rewrites limit autoConverge0 handling r nodeRep
     declare :: Tending -> IORef (World seed directive) -> Origin -> Declaration -> [String] -> IO ()
     declare tending world origin decl args =
         case parseSeed args of
-            Left err -> runReporter r (BadSeed err)
+            Left err -> journalRefused tending >> runReporter r (BadSeed err)
             Right seed -> do
                 configured <- try (gen configure seed) :: IO (Either SomeException directive)
                 case configured of
-                    Left ex -> runReporter r (BadSeed (Text.pack (unwords args) <> ": configure threw: " <> Text.pack (show ex)))
+                    Left ex -> journalRefused tending >> runReporter r (BadSeed (Text.pack (unwords args) <> ": configure threw: " <> Text.pack (show ex)))
                     Right directive -> declareConfigured tending world origin decl args seed directive
 
     declareConfigured :: Tending -> IORef (World seed directive) -> Origin -> Declaration -> [String] -> seed -> directive -> IO ()
@@ -2807,7 +3155,7 @@ serveLoop ending windows observe rewrites limit autoConverge0 handling r nodeRep
     declareDecoded :: Tending -> IORef (World seed directive) -> Origin -> Declaration -> [String] -> Either String directive -> IO ()
     declareDecoded tending world origin decl tokens decoded =
                 case decoded of
-                    Left err -> runReporter r (BadDirective (Text.pack err))
+                    Left err -> journalRefused tending >> runReporter r (BadDirective (Text.pack err))
                     Right directive -> do
                         w0 <- readIORef world
                         let o = run program directive
@@ -2843,6 +3191,7 @@ serveLoop ending windows observe rewrites limit autoConverge0 handling r nodeRep
         forM_ crossed $ \c ->
             runReporter nodeReporter (UpDown.Conflicting c.conflictRef c.conflictKept c.conflictReplaced)
         let w1 = resettle recorded
+        journalDeclared tending ep w1
         writeIORef world w1
         runReporter r $
             Declared
@@ -2858,7 +3207,7 @@ serveLoop ending windows observe rewrites limit autoConverge0 handling r nodeRep
     convergeIfAuto :: Tending -> IORef (World seed directive) -> IO ()
     convergeIfAuto tending world = do
         auto <- readIORef (tendingAutoConverge tending)
-        when auto (converge tending world Nothing)
+        when auto (convergeUnlessHeld tending world)
 
     -- | Runs one down-then-up convergence pass. @restriction@, when
     -- present, additionally 'Skippable'-gates any node whose 'Ref' isn't in
@@ -2919,6 +3268,7 @@ serveLoop ending windows observe rewrites limit autoConverge0 handling r nodeRep
             w0{worldNodes = foldr (\(rf, qs) -> Map.adjust (\st -> if st.nodeConvergence == Blocked then st{nodeWaitsFor = qs} else st) rf) w0.worldNodes waiting}
         modifyIORef' world resettle
         w' <- readIORef world
+        journalAlign tending w'
         let (rup, rdown) = pendingCounts w'
         let questions = ofMembers cameUp.outcomeWaiting
         unless (null questions) $

@@ -1708,8 +1708,8 @@ platform; the envelope's signature covers it (`namedBinary`). Guide: `resources/
   read it differently.
 - **The floor starts with the first document that names a binary.** A host that applied newer documents before that,
   without one, would still take an older one that names one; `--follow-refuse-older` closes that too.
-- **Known gaps**: what the old document declared and the new one does not is left behind (no `World` journal), and so are
-  declarations typed by hand; a slow download (30 minutes at most, one minute without a byte) holds up the other labels;
+- **Known gaps**: what the old document declared and the new one does not is left behind (`--journal` is refused with
+  `--follow-switch`), and so are declarations typed by hand; a slow download (30 minutes at most, one minute without a byte) holds up the other labels;
   a binary that starts and hangs is on trial for ever; only `linux` on `x86_64` and
   `aarch64` are recognised in a file's header; an https registry of binaries with a login is not supported (put the
   permission in the url: its query is never shown).
@@ -1733,6 +1733,47 @@ real server (loopback http and `file://` only); a system-scope unit (the user's 
 role or of `salmon-init-locally` itself; a machine losing power during the switch; the two timeouts of a download.
 In the same guest, `InitReattachVmSpec`'s `PolicyBoot` failed 4 runs of 5 there: the shell's prompt landed inside the
 supervisor's stand-down line on the serial console. `powerOff` now keeps the shell busy (5 of 5 pass).
+
+### `Actions/Serve/Journal.hs`: `run serve --journal`, the declarations across a restart (feature `d9129686`)
+
+The guide is in `resources/serve-supervision.md`, the decisions in `specs/pull-mode.md` (*Persistence*).
+
+- **`Serve/Journal.hs` knows nothing of the loop**: a pure half (`Book`, `delta`, `applyRecord`, `readState`) and the file.
+  `Serve.serveJournaled` is the loop with one; `serveSayingEnding` is that with `Nothing`, and nothing is different then.
+- **It must never record a node or a `Ref`**, only directives: see the clone and template note under `Nodes/RunAs.hs`.
+- **The key is not in the file.** An entry has an id; the ledger's key (the encoded directive) is computed again by the
+  binary that reads it, whose encoding may differ. Two entries that became one are merged (`bookOf`).
+- **The ids are the order of declaration**, and the replay follows it, since the last to describe a node wins. Live entries
+  are replayed as `up`, then the retiring ones as `down`.
+- **One line a change**, whatever it touches: an `only` or a whole document is in the file entirely or not at all.
+- **The hold.** Neither a pass nor a machine runs by itself until a `Settle` line: after the start-up lines, or after the
+  follower's first round. Otherwise the replay would bring up again what the first document retires. A typed `converge` is
+  obeyed all the same.
+- **`DocumentTaken`** ends the commands of a label's document, even an empty one. The first of them that leaves no seed of the
+  document refused retires what the older documents had beside it, once; until then nothing is retired: the refused seed may be
+  the very one that would go missing. The loop keeps the count (`keepUnsettled`), since a later document comes as a diff only.
+- **A label is known by its name**, not by its registry: following the same label elsewhere is following it.
+- **A write that fails does not stop the loop**: refusing the command would leave the machine without what was asked. The
+  descriptor is dropped, so that the next change rewrites the file and never appends after half a line.
+- **A directive that does not read back as itself** is said when it is declared, and is not recorded: it would stop the next
+  start.
+- **The lock is on `FILE.lock`** because the file itself is replaced, and is close-on-exec: a service that outlives a killed
+  loop would otherwise keep the next one out.
+- **The full down at shutdown is not recorded**: it is about this stop, not about what is wanted.
+- **Known gaps**: the words of a seed typed by hand are not evaluated again at a restart (its directive is used as it was);
+  a followed declaration read from the journal is not checked against `--follow-key` again (the file is the loop's own, `0600`);
+  the status sink has no `journal`; two declarations that describe one node differently, the later retired: after a restart
+  the node is as the remaining one describes it, without one it stayed as the retired one did.
+
+**Tests.** `Test.ServeJournalSpec`: properties of the format and the bookkeeping (round trips, a last line cut at every byte,
+one byte changed, what a document may retire, the size of the file), of the loop in one process (the replay is the ledger the
+loop ended with; a restart anywhere in a sequence of commands does not show), a followed directory registry, and
+`salmon-ops-serve-fixture` as a real process: quit, `SIGKILL`, killed between a `down` and its pass, with a service that
+outlives it, a second process, a damaged file, a document changed in between. Goldens in `Test.ReportJsonSpec`.
+**Run (2026-12-30, x86_64):** all of it, on a build machine, and again with each of 19 protections switched off, which each
+failed at least one test; `salmon-ops` built with its `http-server` flag off. **Not run:** a power cut (the `fdatasync` and
+`fsync` calls are not covered by a test), a full disk (a missing directory stands for a failed write), a network file system,
+salmon-init or a unit with `--journal`, and thousands of declarations.
 
 ### `Test.InitReattachVmSpec`: PolicyBoot, supervision by declared policy (feature `94991615`, milestone 4 / Testing 3)
 
@@ -4309,11 +4350,11 @@ of the old renderer by QuickCheck).
     retires it (pinned: `Test/PostgresAdminInvokerSpec.hs`, "a clone's or template's Ref depends on the port and the
     name only"); (2) this binary builds no node at the old bare `Ref` (pinned: "a clone and a template are at the default
     invoker's pg-db site, never the bare one"); (3) `serve` keeps no nodes across a restart: `World` is an `IORef`
-    that starts empty, `quit` changes nothing on the way out, and the decided `World` journal (`specs/pull-mode.md`)
-    records *seeds*, which the new binary re-expands with the new `Ref`. So upgrading a `serve` host means restarting
+    that starts empty, `quit` changes nothing on the way out, and the journal (`run serve --journal`)
+    records *directives*, which the new binary re-expands with the new `Ref`. So upgrading a `serve` host means restarting
     it on the new binary, which ups the new `Ref`, whose `check` finds the marked clone (`Success`) or the stamped,
-    locked template (`Success`) and does nothing; nothing goes down. **This stops holding** if a `World` journal ever
-    records nodes or `Ref`s rather than seeds, or if one process could load two binaries' graphs: then a ref change
+    locked template (`Success`) and does nothing; nothing goes down. **This stops holding** if the journal ever
+    records nodes or `Ref`s rather than directives, or if one process could load two binaries' graphs: then a ref change
     of a clone/template would be a drop, and needs the ledger to refuse it. `run up`/`run down` one-shot: no
     change in effect (they compute every `Ref` fresh; `run down` with `Discard` drops the clone as it did); `run
     tree`/`run dag` and anything keyed on `Ref` (status sinks, `salmon-fleet`) see a new `Ref` for the same node.
@@ -7422,7 +7463,8 @@ monoidal no-op used so dependency-free ops still typecheck uniformly.
   `--follow-interval` is its older name), `--follow-factor` (2), `--follow-cap` (10m),
   `--follow-jitter` (0.2), `--follow-debounce` (5s; 0 injects at the round that saw the change)
   and `--follow-max-wait` (60s).
-  **The last applied document survives a restart** (milestone 4): with `--follow-cache DIR`,
+  **The last applied document survives a restart** (milestone 4; `--journal` keeps the declarations themselves, and
+  comes before the cache for a label it knows): with `--follow-cache DIR`,
   `injectPending` writes each label's just-applied document — bytes, digest, id — to
   `DIR/<label>.applied.json` (a temp file and a rename, so a crash mid-write leaves the previous
   entry), and the startup round replays it for any label whose fetch *failed* (the registry
@@ -7998,7 +8040,8 @@ binary, the public keys, the unit, then a look at what it fetched. Load-bearing:
 - **`judge` reads the loop's own `--status-sink` file**, and only one written after the unit started. `mode: replay` is
   not "fetched". The reason of a failure is taken from the journal (`follow: ` lines), as `last.follow` is mostly the backoff.
 - Over ssh, `run down` here runs `run down` there, of the follower only (`there_down`). Without `--follow` it is still nothing.
-- **Known gaps**: a seed retired while the service is stopped is never taken down (no `World` journal, see the spec);
+- **Known gaps**: a seed retired while the service is stopped is never taken down (the unit does not pass `--journal`, which
+  would do that);
   the unit has one status sink, a local file, so a fleet-wide sink needs something to collect it; `systemdServiceReading`
   sees a clock set back as "not changed".
 `salmon-ops-recipes/test/Test/FollowServiceSpec.hs`, `salmon-apps/test/Test/FollowRemoteSpec.hs`,
@@ -11751,6 +11794,7 @@ my-salmon run serve --follow DIR --label L [--label L]... [--follow-base S] [--f
                                          # the same loop, also fetching documents from DIR (pull mode)
 my-salmon run serve --follow DIR --label L --follow-cache CACHE [--follow-refuse-older]
                                          # ... replaying CACHE's last applied document when DIR is unreachable at startup
+my-salmon run serve --journal FILE       # the declarations, however made, survive a restart (Salmon.Actions.Serve.Journal)
 my-salmon run serve --follow git+URL#BRANCH:SUBDIR | https://host/path | dns:ZONE | s3://B/P | gs://B/P --label L
                                          # the other registries (Salmon.Actions.Follow.Registry), chosen by the address's shape;
                                          # --follow-timeout S, --follow-workdir DIR, --follow-bucket-endpoint URL are theirs

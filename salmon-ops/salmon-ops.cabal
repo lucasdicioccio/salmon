@@ -57,6 +57,7 @@ library
                    , Salmon.Actions.Serve.Certificate
                    , Salmon.Actions.Serve.Events
                    , Salmon.Actions.Serve.HttpBind
+                   , Salmon.Actions.Serve.Journal
                    , Salmon.Actions.Serve.Socket
                    , Salmon.Actions.Serve.StatusSink
                    , Salmon.Actions.Ask

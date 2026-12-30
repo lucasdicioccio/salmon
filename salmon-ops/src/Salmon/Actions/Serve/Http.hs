@@ -185,6 +185,7 @@ module Salmon.Actions.Serve.Http (
     serverObserver,
     serverBinaryStatus,
     serverCertificates,
+    serverJournal,
     serverProducer,
     awaitLoop,
     serverReporters,
@@ -244,6 +245,7 @@ import qualified Network.Wai as Wai
 import qualified Network.Wai.Handler.Warp as Warp
 import qualified Network.Wai.Handler.WarpTLS as WarpTLS
 import Salmon.Actions.Serve.Certificate (CertificateStatus, challengeToken)
+import Salmon.Actions.Serve.Journal (JournalStatus)
 import Salmon.Actions.Serve.HttpBind (Access (..), Bind (..), ChallengeBind (..), LiveTlsBind (..), SessionPolicy (..), TlsBind (..), TokenError (..), defaultSessionPolicy, parseHostPortFor, readTokenFile)
 
 import qualified Salmon.Actions.Serve as Serve
@@ -262,7 +264,7 @@ import Salmon.Op.Ref (Ref)
 import Salmon.Op.Status (Direction (..))
 import qualified Salmon.Actions.Follow as Follow
 import Salmon.Reporter
-import Salmon.Reporter.Tagged (Tagged (..), binaryValue, certificateValue, nodeStatePairs, refValue, representativeValue)
+import Salmon.Reporter.Tagged (Tagged (..), binaryValue, certificateValue, journalValue, nodeStatePairs, refValue, representativeValue)
 
 -------------------------------------------------------------------------------
 
@@ -292,6 +294,8 @@ data Server = Server
     -- cached document ("Salmon.Actions.Follow"); the loop's own accessor
     , serverCertificateStatuses :: TVar (IO [CertificateStatus])
     -- ^ 'serverCertificates' sets it
+    , serverJournalStatus :: TVar (IO (Maybe JournalStatus))
+    -- ^ 'serverJournal' sets it
     , serverStopped :: TVar Bool
     -- ^ set on the way out, so a request waiting on a loop that has ended
     -- answers with what it has rather than never
@@ -358,6 +362,7 @@ withHttpServerAccess cfg access binds seedHelp mode act = do
             <*> pure mode
             <*> newTVarIO (pure Nothing)
             <*> newTVarIO (pure [])
+            <*> newTVarIO (pure Nothing)
             <*> newTVarIO False
             <*> pure access
     listenOn server binds
@@ -777,6 +782,11 @@ serverBinaryStatus server = atomically . writeTVar (serverBinary server)
 serverCertificates :: Server -> IO [CertificateStatus] -> IO ()
 serverCertificates server = atomically . writeTVar (serverCertificateStatuses server)
 
+-- | Where @GET \/status@ reads its @journal@ from; without this call the
+-- answer has none.
+serverJournal :: Server -> IO JournalStatus -> IO ()
+serverJournal server = atomically . writeTVar (serverJournalStatus server) . fmap Just
+
 {- | The producer to run beside the loop's others. It types nothing of its
 own: it publishes the inbox for requests to push into and then waits to be
 killed with the loop, at which point the inbox is withdrawn and a command
@@ -1017,7 +1027,8 @@ application server req respond =
             mode <- serverMode server
             binary <- join (readTVarIO (serverBinary server))
             certificates <- join (readTVarIO (serverCertificateStatuses server))
-            respond (json HTTP.status200 (withSeq seqNo (withCertificates certificates (withBinary binary (toJSON (FromServe (Serve.StatusReport mode (Map.toList (viewNodes v)) (viewPaths v))))))))
+            journal <- join (readTVarIO (serverJournalStatus server))
+            respond (json HTTP.status200 (withSeq seqNo (withJournal journal (withCertificates certificates (withBinary binary (toJSON (FromServe (Serve.StatusReport mode (Map.toList (viewNodes v)) (viewPaths v)))))))))
         ("GET", ["history"]) -> withView $ \_ v ->
             respond (json HTTP.status200 (withElided (viewElided v) (toJSON (FromServe (Serve.HistoryReport (viewHistory v))))))
         ("GET", ["help", "seed"]) ->
@@ -1087,6 +1098,10 @@ application server req respond =
     withCertificates :: [CertificateStatus] -> Value -> Value
     withCertificates cs@(_ : _) (Object o) = Object (KeyMap.insert "certificates" (toJSON (map certificateValue cs)) o)
     withCertificates _ v = v
+
+    withJournal :: Maybe JournalStatus -> Value -> Value
+    withJournal (Just j) (Object o) = Object (KeyMap.insert "journal" (journalValue j) o)
+    withJournal _ v = v
 
     withElided :: Int -> Value -> Value
     withElided n (Object o) = Object (KeyMap.insert "elided" (toJSON n) o)

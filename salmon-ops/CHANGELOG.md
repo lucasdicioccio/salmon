@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+* **`run serve --journal FILE`: what is declared survives a restart** (`Salmon.Actions.Serve.Journal`, new). Off without the option,
+  and then nothing changes. Every declaration, typed or fetched, is in the file before anything acts on it; the next start declares
+  them again, finishes a teardown that was cut short, and, with `--follow`, takes down what a document lost while the loop was not
+  running. A file that cannot be read stops the start, with nothing touched. `status` and `GET /status` have a `journal`. New reports:
+  `journal`, `journal-replayed`, `journal-failed`, `journal-reconciled`. Refused with `--follow-switch`. For who builds on the library:
+  `StartupOptions` has a third field, `startupJournal`; `Serve.Line` has `Settle`, `Serve.Report` and `Serve.ServeCommand` have new
+  constructors.
 * **`LlamaServer`: a key file with no key in it no longer opens the server to everybody.** `llama-server` given an empty key file (or
   blank lines, or comments only) asks nobody for a key and says nothing. With `lsApiKeyFile` the server is now started through a look
   at the file, at every start: without a key it does not start, and the journal says why and names the file, not what is in it. `run
