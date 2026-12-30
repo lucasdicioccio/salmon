@@ -25,6 +25,7 @@ import qualified Test.FleetSpec as FleetSpec
 import qualified Test.GcpLiveSpec as GcpLiveSpec
 import qualified Test.GcpToySpec as GcpToySpec
 import qualified Test.MailSendingLabSpec as MailSendingLabSpec
+import qualified Test.MailServerLabSpec as MailServerLabSpec
 import qualified Test.MigratorSpec as MigratorSpec
 import Test.NamedRuns (withNamedRuns)
 import qualified Test.PgBackupSpec as PgBackupSpec
@@ -61,6 +62,7 @@ main =
             , GcpLiveSpec.tests
             , GcpToySpec.tests
             , MailSendingLabSpec.tests
+            , MailServerLabSpec.tests
             , MigratorSpec.tests
             , PgBackupSpec.tests
             , QemuPgHaToySpec.tests

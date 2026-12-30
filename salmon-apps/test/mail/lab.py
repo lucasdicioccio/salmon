@@ -2,6 +2,7 @@
 
 lab.py provider DIR RECEIVER   submission on 587 (STARTTLS, then a login), signs with DKIM, passes on to RECEIVER:25
 lab.py receiver DIR            port 25; judges SPF, DKIM and DMARC by the DNS server in /etc/resolv.conf
+lab.py resolver DIR ZONE DNS   port 53; what names.json has ({"NAME TYPE": [DATA]}), and asks DNS for what is in ZONE
 
 DIR has cert.pem, key.pem, login ("user:password") and signing.json ({"domain", "selector", "key"}), read again for
 each connection or message. What happened goes to DIR/log.jsonl, one JSON object a line, never with a password.
@@ -9,9 +10,11 @@ each connection or message. What happened goes to DIR/log.jsonl, one JSON object
 
 import json
 import smtplib
+import socket
 import ssl
 import sys
 import threading
+import time
 
 import authheaders
 import dkim
@@ -58,6 +61,12 @@ class Provider:
 
 
 class Receiver:
+    async def handle_RCPT(self, server, session, envelope, address, options):
+        if address.startswith("nobody@"):
+            return "550 5.1.1 no such mailbox"
+        envelope.rcpt_tos.append(address)
+        return "250 2.1.5 ok"
+
     async def handle_DATA(self, server, session, envelope):
         verdict = authheaders.authenticate_message(
             envelope.content, "receiver.test", ip=session.peer[0], mail_from=envelope.mail_from, helo=session.host_name, spf=True, dkim=True, dmarc=True
@@ -106,7 +115,47 @@ class Inbound(Controller):
         return SMTP(self.handler, hostname="receiver.test")
 
 
-if ROLE == "provider":
+def resolve(raw, zone, upstream):
+    import dns.flags, dns.message, dns.query, dns.rcode, dns.rdatatype, dns.rrset
+
+    question = dns.message.from_wire(raw)
+    asked = question.question[0]
+    name, kind = asked.name.to_text().lower().rstrip("."), dns.rdatatype.to_text(asked.rdtype)
+    with open(f"{DIR}/names.json") as f:
+        names = json.load(f)
+    known = any(k.split()[0] == name for k in names)
+    if not known and (name == zone or name.endswith("." + zone)):
+        # a server that starts again is asked again, as a resolver does
+        for _ in range(20):
+            try:
+                answer = dns.query.udp(dns.message.make_query(asked.name, asked.rdtype), upstream, timeout=0.5)
+                answer.id = question.id
+                return answer.to_wire()
+            except Exception:
+                time.sleep(0.1)
+    answer = dns.message.make_response(question, recursion_available=True)
+    if not known:
+        answer.set_rcode(dns.rcode.NXDOMAIN)
+    elif f"{name} {kind}" in names:
+        answer.answer.append(dns.rrset.from_text(asked.name, 1, "IN", kind, *names[f"{name} {kind}"]))
+    return answer.to_wire()
+
+
+def resolver(zone, upstream):
+    here = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    here.bind(("0.0.0.0", 53))
+
+    def one(raw, peer):
+        here.sendto(resolve(raw, zone, upstream), peer)
+
+    while True:
+        threading.Thread(target=one, args=here.recvfrom(4096), daemon=True).start()
+
+
+if ROLE == "resolver":
+    log("ready")
+    resolver(sys.argv[3], sys.argv[4])
+elif ROLE == "provider":
     Submission(Provider(), hostname="0.0.0.0", port=587).start()
 else:
     Inbound(Receiver(), hostname="0.0.0.0", port=25).start()

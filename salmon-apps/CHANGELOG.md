@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+* `salmon-mail-server` (new): a mail server of one's own for sending, with an account for each program (`SreBox.MailServer`).
 * `salmon-mail-sending` (new): programs of a machine send mail through a mail provider, with the SPF, DKIM and DMARC records of the
   domain (`SreBox.MailSending`).
 * `salmon-microdns-zone config zone --records FILE` (new): TXT and CNAME records in the zone.

@@ -16,6 +16,7 @@ tested-with:        GHC == 9.10.3
 extra-doc-files:    CHANGELOG.md
 extra-source-files: test/fixtures/*.txt
                     test/mail/Containerfile
+                    test/mail/client.py
                     test/mail/lab.py
                     clickhouse-toy/migrations/*.sql
 
@@ -51,6 +52,7 @@ library
                     DevHost
                     Arm64Build
                     MailSending
+                    MailServer
                     MicrodnsZone
                     ThrowawayVms
                     OpenBao
@@ -151,6 +153,14 @@ executable salmon-microdns-zone
 
 executable salmon-mail-sending
     main-is:          MailSendingApp.hs
+    build-depends:    base >=4.16.3.0 && <4.22
+                    , salmon-apps
+    hs-source-dirs:   app
+    ghc-options:      -threaded
+    default-language: Haskell2010
+
+executable salmon-mail-server
+    main-is:          MailServerApp.hs
     build-depends:    base >=4.16.3.0 && <4.22
                     , salmon-apps
     hs-source-dirs:   app
@@ -378,6 +388,7 @@ test-suite salmon-apps-test
                     , Test.GcpLiveSpec
                     , Test.GcpToySpec
                     , Test.MailSendingLabSpec
+                    , Test.MailServerLabSpec
                     , Test.MigratorSpec
                     , Test.PgBackupSpec
                     , Test.QemuPgHaToySpec
@@ -410,9 +421,9 @@ test-suite salmon-apps-test
     -- puts both binaries on the PATH of `cabal test`, for the opt-in real-GCP
     -- tier (Test.GcpLive); it runs them as children, with an environment of its own.
     -- And salmon-machine, for Test.SmallMachineNetworkSpec, salmon-database-worker for Test.DatabaseWorkerSpec,
-    -- the last two for Test.MailSendingLabSpec
+    -- the last three for Test.MailSendingLabSpec and Test.MailServerLabSpec
     build-tool-depends: salmon-apps:salmon-gcp-toy, salmon-apps:salmon-cloudrun, salmon-apps:salmon-machine, salmon-apps:salmon-database-worker
-                      , salmon-apps:salmon-mail-sending, salmon-apps:salmon-microdns-zone
+                      , salmon-apps:salmon-mail-sending, salmon-apps:salmon-microdns-zone, salmon-apps:salmon-mail-server
     ghc-options:      -Wall
     default-language: Haskell2010
     default-extensions: OverloadedStrings
