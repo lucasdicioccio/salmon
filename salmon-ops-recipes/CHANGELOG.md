@@ -6,6 +6,7 @@
   port back. **`run up` no longer runs `wg set` for them when both are in place** (`WireGuard.server`'s new `check`, `salmon-ops`).
 * `SreBox.MailServer` (new): a mail server of one's own for sending. Programs log in over TLS, each with an account: a password made on
   the machine, the addresses it may write from, a limit an hour. Own DKIM keys. Direct delivery, or through a mail company.
+  Tried in a closed test network only: no message was ever delivered to a real mailbox.
 * `SreBox.MailSending` (new): programs of a machine send mail through a provider: Postfix on the loopback address, its queue, a login
   over TLS with the name checked, a limit an hour. `SreBox.MailSending.Dns` (new): the domain's SPF, DKIM and DMARC records, made,
   checked, written in Google's DNS or printed. Tried in a closed test network only: no message was ever delivered to a real mailbox.

@@ -64,6 +64,7 @@ entry says so, and says against what.
 | `salmon-openbao` | an OpenBao secret store whose keys only its holders have, with one credential per client; agents-exe's keys can come from it | no | a real server in a rootless container (Layer 2), and the binary by hand as root in a container |
 | `salmon-llm` | a language model for chat and tool calls on a machine, llama.cpp with an OpenAI-style endpoint and a key; agents-exe can use it | no | by hand as root in a container with systemd: a 3B model, chat and tool calls from agents-exe |
 | `salmon-mail-sending` | programs of a machine send mail through a mail provider, with SPF, DKIM and DMARC in DNS | no | the real Postfix and microdns with a stand-in provider, in containers (Layer 2) |
+| `salmon-mail-server` | a mail server of one's own for sending, with an account for each program | no | the real Postfix, Dovecot, rspamd and microdns with stand-ins for a receiver and a mail company, in containers (Layer 2) |
 | `salmon-microdns-zone` | one delegated DNS zone served on this machine's public address | no | by hand on a rented machine, for a zone really delegated to it |
 | `salmon-throwaway-vms` | throwaway virtual machines for builds and tests, given out by this machine | no | by hand on a rented machine, with real builds and test runs |
 | `salmon-fleet` | the controller's side of pull mode: fold status documents, make and use signing keys | yes | Layer 0 |
@@ -732,6 +733,25 @@ salmon-mail-sending config server --file mail.json | sudo salmon-mail-sending ru
 provider and a receiver that judges the three. **Never tried:** delivery
 to a real mailbox, so no real provider, domain, receiver or public DNS. Code:
 [`MailSending.hs`](../salmon-apps/src/MailSending.hs).
+
+### salmon-mail-server
+
+A mail server for sending only: programs log in over TLS, each with its own
+account, password, sender addresses and limit an hour. It signs with its own
+DKIM keys and delivers to the receivers, or through a mail company. Nobody
+sends without a login. The guide is [mail-server.md](mail-server.md).
+
+```sh
+salmon-mail-server config keys --file server.json | sudo salmon-mail-server run up
+salmon-mail-server records --file server.json
+salmon-mail-server config server --file server.json | sudo salmon-mail-server run up
+```
+
+**Run:** the real Postfix, Dovecot, rspamd, policyd-rate-limit and microdns in
+containers, with a receiver that judges SPF, DKIM and DMARC and a stand-in for
+a mail company. **Never tried:** delivery to a real mailbox, so no real
+receiver, domain, public DNS, reverse name, open port 25 or mail company. Code:
+[`MailServer.hs`](../salmon-apps/src/MailServer.hs).
 
 ### salmon-microdns-zone
 

@@ -31,7 +31,7 @@ Dependency direction is strictly `salmon-core` ← `salmon-ops` ← `salmon-ops-
   `salmon-minimal-image` (a machine image for one stateless job), `salmon-machine` (its supervisor when salmon runs it), `salmon-publish` (a laptop's experiments behind one shared sign-in),
   `salmon-control-plane` (a Postgres pair or a Patroni cluster, bouncers, app instances, nginx LBs and DNS from one JSON file),
   `salmon-toy-qemu-pg-ha`, `salmon-toy-clickhouse` (Keeper, a replicated cluster, migrations, backups and a
-  restore drill, under rootless podman), `salmon-mail-sending` (programs send mail through a provider), `salmon-microdns-zone` (one delegated DNS zone
+  restore drill, under rootless podman), `salmon-mail-sending` (programs send mail through a provider), `salmon-mail-server` (a mail server for sending, with accounts), `salmon-microdns-zone` (one delegated DNS zone
   on this machine's public address), `salmon-dev-host` (run up as root: the packages, capability grants and smoke rootfs the
   test layers need on a dev host), `salmon-arm64-build` (a static arm64 binary of this repository, compiled under emulation),
   `salmon-init-locally` (a machine's first setup, here or over ssh, then its follower service), `salmon-pg-backup`,
@@ -257,6 +257,7 @@ Details for each are in `resources/module-notes.md` under the same names.
 | Many experiments from a laptop behind one sign-in, `salmon-publish` | `SreBox.Experiments`, `Nginx.Edge` (`edge_gate`), `SsoFront` (`ssoShared`), `SreBox.PublicSites` (`experiments`) | `resources/salmon-apps.md` |
 | An agents-exe session shows its app with one tool call (a design, nothing built) | | `specs/tunnel-desk.md` |
 | Programs send mail through a provider (`salmon-mail-sending`): Postfix, SPF, DKIM, DMARC, asking DNS for them | `SreBox.MailSending`, `SreBox.MailSending.Dns`, `Nodes/{Postfix,DnsAnswers}.hs`, `Gcp.CloudDns.sharedRecordSet`, `Test.MailSending{,Lab}Spec` | `resources/mail-sending.md` |
+| A mail server for sending, with accounts (`salmon-mail-server`): Postfix, Dovecot for passwords, rspamd for senders and DKIM, limits, reverse name and port 25 | `SreBox.MailServer{,.Types,.Files,.Accounts}`, `Nodes/{DirectMail,Postfix}.hs`, `Test.MailServer{,Lab}Spec` | `resources/mail-server.md` |
 | microdns, a delegated public zone, ufw | `SreBox.{MicroDNS,MicroDNSZone}`, `Nodes/Ufw.hs` | |
 | Throwaway virtual machines for builds and tests | `SreBox.ThrowawayVms`, `scripts/throwaway-vm/` | `resources/remote-build.md`, `specs/dev-on-server.md` |
 | WireGuard mesh, UPnP port mapping, NetBird peer | `SreBox.WireGuardMesh`, `Nodes/{PortMapping,Netbird}.hs` | `specs/wireguard-mesh.md` |
