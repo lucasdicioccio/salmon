@@ -8,11 +8,14 @@ and @false@; no container, unit or VM.
 -}
 module Test.ReadinessSpec (tests) where
 
-import Control.Exception (ErrorCall (..), fromException, throwIO)
+import Control.Exception (ErrorCall (..), bracket, fromException, throwIO)
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
 import Data.Maybe (isJust)
 import Data.Text (Text)
 import GHC.Clock (getMonotonicTimeNSec)
+import qualified Network.Socket as Net
+import System.Directory (doesPathExist)
+import System.FilePath ((</>))
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertEqual, testCase)
 
@@ -24,7 +27,7 @@ import qualified Salmon.Op.Actions as Actions
 import Salmon.Op.OpGraph (OpGraph (..))
 import Salmon.Op.Ref (mkRef)
 
-import Test.Harness (runUpCapturing)
+import Test.Harness (runUpCapturing, withTempDir)
 
 tests :: TestTree
 tests =
@@ -37,6 +40,7 @@ tests =
         , testCase "pollUntil asks at the interval until the budget, against a fake clock" pollBudget
         , testCase "pollUntil asks once with no budget" pollOnce
         , testCase "a command probe is its exit code" commandProbe
+        , testCase "a Unix socket: accepted, and not once its daemon is gone and only the file is there" unixProbe
         , testCase "rendered probes and node text" rendered
         ]
 
@@ -143,6 +147,21 @@ commandProbe = do
     assertEqual "true" True =<< runProbe (ProbeCommand "true" [])
     assertEqual "false" False =<< runProbe (ProbeCommand "false" [])
     assertEqual "missing binary" False =<< runProbe (ProbeCommand "salmon-no-such-binary-for-readiness" [])
+
+unixProbe :: IO ()
+unixProbe = withTempDir $ \dir -> do
+    let path = dir </> "socket"
+        asks what yes = assertEqual what yes =<< runProbe (ProbeUnix path)
+    asks "nothing there" False
+    bracket (Net.socket Net.AF_UNIX Net.Stream Net.defaultProtocol) Net.close $ \s -> do
+        Net.setCloseOnExecIfNeeded =<< Net.unsafeFdSocket s
+        Net.bind s (Net.SockAddrUnix path)
+        asks "nobody listens yet" False
+        Net.listen s 1
+        asks "somebody listens" True
+    doesPathExist path >>= assertBool "the file outlives it"
+    asks "the daemon is gone" False
+    assertEqual "" "/run/x accepts" (describeProbe (ProbeUnix "/run/x"))
 
 rendered :: IO ()
 rendered = do

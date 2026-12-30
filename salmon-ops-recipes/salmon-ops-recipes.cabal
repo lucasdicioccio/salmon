@@ -30,6 +30,10 @@ library
                    , SreBox.MicroDNS
                    , SreBox.MailSending
                    , SreBox.MailSending.Dns
+                   , SreBox.MailServer
+                   , SreBox.MailServer.Accounts
+                   , SreBox.MailServer.Files
+                   , SreBox.MailServer.Types
                    , SreBox.MicroDNSZone
                    , SreBox.PostgresInit
                    , SreBox.Postgrest
@@ -100,6 +104,7 @@ library
                     , containers >=0.6.8 && <0.8
                     , contravariant ^>=1.5.6
                     , cryptohash-sha256 ^>=0.11.102.1
+                    , crypton >=1.0.6 && <2.3
                     , crypton-connection >=0.4.5 && <0.5
                     , crypton-x509 >=1.8.0 && <1.11
                     , crypton-x509-store >=1.8.0 && <1.11
@@ -312,6 +317,7 @@ test-suite salmon-ops-recipes-test
                     , Test.WireGuardMeshSpec
                     , Test.DnsFanoutSpec
                     , Test.MailSendingSpec
+                    , Test.MailServerSpec
                     , Test.MicroDNSZoneSpec
                     , Test.ThrowawayVmsSpec
                     , Test.WireGuardMeshVmsSpec
