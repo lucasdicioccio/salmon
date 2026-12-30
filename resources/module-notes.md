@@ -323,7 +323,10 @@ tunnel edge). Nothing renders differently. What is load-bearing:
 at Layer 2 (rootless podman, Alpine, a real interface) `run up` after a re-creation, a key taken away, another port and another key file,
 each with nothing but the server node applied where the peers were still there, plus the supervisor under `serve` repairing an interface
 deleted and one re-created by hand. That test also shows `wg set` quoting a spoilt key file, the reason for `refuseKeyFile`.
-`Test.WireGuardMeshVmsSpec` re-creates the interface by hand between its two guests, with the real `hostOp`. The experimental package was
+`Test.WireGuardMeshVmsSpec` re-creates the interface by hand between its two guests, with the real `hostOp`. **Mind which fixture ran:** the
+machine image carries a container build of `salmon-wireguard-mesh-fixture` from the day it was made, `guestBinary` prefers it, and the
+case passes with one from before the check, which always applied. It was run once with the commit's own build (a test-only change),
+asserting that the second pass runs no `wg set` for the server and the one after the re-creation does. The experimental package was
 built and its Layer 0 tunnel tests ran. **Not run:** the tunnel's Layer 2 tests, which need images nobody had built there, so the edge
 without its own check has not been seen repairing its interface; `serverVpn` against a host; a site in a namespace, but for one that does
 not exist; an Ubuntu host with AppArmor's `wg` profile.
