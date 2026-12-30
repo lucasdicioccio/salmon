@@ -12311,6 +12311,126 @@ included; port 465; a machine that is restarted with mail in its queue. The owne
 needs an account at a provider, a domain and a mailbox (the guide, "The first real message"). On Debian 12 and Ubuntu 24.04 Postfix
 was only started by hand with a part of these settings, and its unit looked at; the lab imitates that unit.
 
+## `SreBox.MailServer`, `salmon-mail-server`, `Nodes.DirectMail`: a mail server of one's own for sending, with accounts (feature `5868e1d7`)
+
+The guide is `resources/mail-server.md`. It stands on the section above: the same one Postfix with one owner, the same DNS
+records and wait, the same relay settings (`MailSending.relayParameters`). It receives nothing.
+
+- **Four daemons, from the distribution**: Postfix; Dovecot 2.4 as login service only; rspamd as one milter process that runs
+  our `gate.lua` and signs; policyd-rate-limit. Each of the three has a unit (`salmon-mail-login`, `-sign`, `-limits`), a
+  configuration and a socket of its own under `/var/spool/postfix/salmon/`, and the packages' own units are masked before the
+  package comes, unless they were there. Not saslauthd or OpenDKIM: neither could bind a `From:` to a login, change an account
+  without a restart, or change a key while messages pass.
+- **No relay, twice**: `smtpd_client_restrictions` and `smtpd_relay_restrictions` are both `permit_sasl_authenticated, reject`.
+  `mynetworks` is empty and `permit_mynetworks` is nowhere, so the machine itself needs a login too. Port 25 is not
+  there at all: `Postfix.listeners` writes `master.cf` from the distribution's `master.cf.dist`, and refuses one with a port it
+  does not know.
+- **`smtpd_end_of_data_restrictions` says the same a third time**, because Postfix takes a bare `postmaster` as recipient from
+  everybody, whatever the restrictions for recipients are; the lab found it.
+- **Postfix does not start an `smtpd` whose `smtpd_relay_restrictions` is `permit` or `permit, reject`** ("specify at least one
+  working instance of"). A test that takes the protection out has to write `check_client_access static:OK, reject`; with
+  `permit` every connection hangs until its time limit, and nothing is learnt about relaying.
+- **Fail closed**: no login service, no limits or no `gate.lua` means nothing is accepted (`milter_default_action=tempfail`, the
+  policy service's default action, `pcall` in the script).
+- **`gate.lua` reads `senders` and `signing` for every message.** So accounts and selectors restart nothing but the limits
+  daemon, which reads its settings once; Postfix asks it again for 20 s (`try_limit`), which covers its start. Both files
+  are replaced by a rename. `header_checks` cannot do this: they do not know who logged in.
+- **`rspamd_plugins.dkim` is nil while the script loads**: look it up in the callback. `url_tld` and `disable_hyperscan` are
+  set because rspamd otherwise compiles the public suffix list at its start, for more than ten seconds.
+- **Lists say what is in use**: the first password or selector is in use, the rest are still or already good. That is the
+  whole protocol of a change without a gap, and nothing remembers a state besides the tables and DNS.
+- **Password tables**: Dovecot passwd-files `passwords` and `passwords-before`, two because a passwd-file takes the first line of a
+  user only. The number of the password is in the gecos field. Written in the order before, now, the program's file. Dovecot
+  looks at a table once in a second at most, and sees a change by the time in whole seconds and the size, which stays the same.
+  So there are two seconds between a changed table and the file; without them a program got `535` for a moment (seen).
+- **The hash** is made by `openssl passwd -6 -stdin`: the salt is in its arguments, the password is not. `doveadm pw` would take the
+  password as an argument. `Show Entry` leaves the hash out.
+- **Dovecot's auth penalty is off** (the anvil listener with mode 0): it holds up every login from an address after a failure
+  there, and programs of one machine share an address.
+- **An account does not wait for DNS**, so that one can be taken away while DNS is ill. `signing` does, and all of Postfix's files.
+- **`Nodes.DirectMail`** knows the addresses because they are declared: behind NAT a machine cannot see its own. Nothing is sent to
+  the probe but `QUIT`. There is no default probe: it would be somebody's server, asked by every user of this.
+- **The certificate is not watched**: `max_idle=10s` and `max_use=20` make Postfix's processes short, and each reads it anew.
+- **`internal_mail_filter_classes=bounce`** so that notices are signed as well; without it they fail DMARC.
+- **`down`** keeps the packages (their units stay masked), the queue, the DKIM keys and the programs' files. A removed account's
+  password file is left too.
+- **Debian 13 or later** (Dovecot 2.4's settings are another language than 2.3's). `policyd-rate-limit` was not looked for in Ubuntu.
+- **For a recipe that brings its own program**: put `mailServerOp` under the program's service; the password is at
+  `account_password_file`, and its bytes change only when the first number of `passwords` does.
+
+**Run (2026-12-30).** `Test.MailServerSpec` (Layer 0, properties included) and `Test.MailServerLabSpec`: 21 cases in rootless containers
+on networks with no way out, with the real Postfix, Dovecot, rspamd and policyd-rate-limit of Debian 13, a real microdns, a stand-in
+for a mail company and a receiver that judges SPF, DKIM and DMARC. Then each protection was taken out by itself, most of them before
+the two lab checks were added that are named in the table:
+
+| Out | Failed in the lab, of 21 | Failed in Layer 0, of 32 |
+|---|---|---|
+| **Who may send (no open relay)** | | |
+| `smtpd_client_restrictions` alone | **0**: `smtpd_relay_restrictions` still refuses | 2 |
+| `smtpd_relay_restrictions` alone (`static:OK`) | **0**: `smtpd_client_restrictions` still refuses | 2 |
+| both | 2: no login, strangers; refused only at the end of the data | 2 |
+| both, and the end-of-data restriction | 2: the same; refused only by `gate.lua` | 2 |
+| `gate.lua`'s "log in first" alone | **0**: Postfix refused already | 0, then 1: a line was added |
+| all four: a real open relay | 8: strangers, no login and what follows from the mail left behind; from another network 27 of 120 tries over TLS were taken | 2 |
+| the end-of-data restriction alone | 1: strangers | 1 |
+| the machine's own networks are trusted | 2: no login, strangers | 2 |
+| **TLS and login** | | |
+| a login is offered without TLS (`smtpd_tls_auth_only`) | **0**: TLS is still demanded before `MAIL`, and Dovecot takes no plain login | 2 |
+| TLS is not demanded (`smtpd_tls_security_level`) | 2: no login, strangers | 2 |
+| both, and Dovecot takes a login in clear text | 3: `AUTH LOGIN`, no login, strangers | 3 |
+| Dovecot offers `PLAIN` only | 1: `AUTH LOGIN` | 1 |
+| Dovecot's penalty for an address stays on | 2: certificate, no login | 0 |
+| **Whose address** | | |
+| the sender in SMTP is not compared | 1: foreign sender | 0 |
+| the `From:` is not compared | 2: foreign sender, `sendmail` | 0 |
+| more than one `From:` | 1: foreign sender | 0 |
+| `Sender:` and the `Resent-` ones are not compared | 1: foreign sender | 0 |
+| every account has all addresses | not run | 1 |
+| anybody may use `sendmail` | 1: `sendmail` | 1 |
+| **Limits and parts that are away** | | |
+| no limits | 2: limit, parts away | 1 |
+| the limit is another number | not run | 1 |
+| without the limits daemon mail is taken | 1: parts away | 1 |
+| without rspamd mail is taken | 1: parts away | 2 |
+| **Passwords and keys** | | |
+| the table of the passwords before is empty | 4: changed password, bad file, `run down`, secrets | 0 |
+| no wait after a changed table | 1: changed password | 0 |
+| a removed account stays in the table | 1: accounts | 0 |
+| all old passwords stay good | 2 | 2 |
+| a bad file stops all accounts | 3 | 0 |
+| a password file that is there is replaced | 3 | 1 |
+| a short password is taken | not run | 2 |
+| the DKIM key is made anew each time | 21: nothing gets set up | 0 |
+| the table or a program's file readable by all | 21, and 21: nothing gets set up, the node that writes them refuses | 0 |
+| the DKIM key readable by all | the lab does not start, for the same reason | 0 |
+| the hash is printed; the password is printed | 1, and 1: secrets | 0 |
+| `Show` has the hash; a refused password is quoted | not run | 1, and 1 |
+| **The rest** | | |
+| processes of Postfix live on (certificate) | 1: certificate | 1 |
+| the company's certificate is not checked | 1: mail company (the case was added after this removal was first not noticed) | 1 |
+| our own certificate is not looked at | 2 | 1 |
+| reverse and forward name are not compared | 2 | 1 |
+| port 25 is not asked | 2 | 1 |
+| DNS is not waited for | 3 | 0 |
+| notices are not signed | 1: notices | 1 |
+| the empty sender of a notice is rewritten | 1: notices | 1 |
+| `senders` and `signing` restart rspamd | 2 | 0 |
+| the packages' own units are not masked | 1: direct delivery (looked for since this removal was first not noticed) | 1 |
+| somebody else's Postfix is not refused | 2 | 0 |
+| `run down` does not ask whose it is | 2 | 0 |
+| somebody else's `master.cf` is overwritten | 1 | 0 |
+| a port in `master.cf.dist` that nobody knows | not run | 1 |
+
+`smtpd_client_restrictions`, `smtpd_relay_restrictions`, `smtpd_tls_auth_only` and `gate.lua`'s "log in first" are each noticed by
+Layer 0 only: another one behind them still refuses. Only with all four of the first group out is the server a relay, and then the lab says so.
+
+As with `salmon-mail-sending`, a plain `scripts/remote-build.sh --vm` run **skips** the lab: nothing here builds microdns.
+
+**Never tried**: delivery to any mailbox outside the test network, so no real receiver, domain, public DNS (Google's included), reverse
+name, open port 25 or mail company; IPv6; a machine that is restarted with mail in its queue; a distribution other than Debian 13; a
+certificate renewed by an ACME client. The owner postponed the first real message (2026-12-31); it needs a domain, a mailbox, and a
+machine that may use port 25 and has a reverse name (the guide, "The first real message").
+
 ## `SreBox.PublicSites` and `salmon-sites`: small projects and kitchen-sink sites behind one nginx (card `46704d46`, items 1 and 2)
 
 `salmon-sites config sites --file sites.json [--only NAME] | sudo salmon-sites run up|down`, in the experimental package,
