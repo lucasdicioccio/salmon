@@ -254,6 +254,7 @@ Details for each are in `resources/module-notes.md` under the same names.
 | ClickHouse server (quadlet, drop-ins), databases, users, grants | `Nodes/ClickHouse.hs` | |
 | Small projects (containers, apps behind a tunnel, sign-in fronts) and kitchen-sink sites behind one nginx, `salmon-sites` (experimental package; run on a public machine) | `SreBox.PublicSites`, `SreBox.TunnelledApp` in `salmon-ops-recipes-experimental` | |
 | Many experiments from a laptop behind one sign-in, `salmon-publish` | `SreBox.Experiments`, `Nginx.Edge` (`edge_gate`), `SsoFront` (`ssoShared`), `SreBox.PublicSites` (`experiments`) | `resources/salmon-apps.md` |
+| An agents-exe session shows its app with one tool call (a design, nothing built) | | `specs/tunnel-desk.md` |
 | microdns, a delegated public zone, ufw | `SreBox.{MicroDNS,MicroDNSZone}`, `Nodes/Ufw.hs` | |
 | Throwaway virtual machines for builds and tests | `SreBox.ThrowawayVms`, `scripts/throwaway-vm/` | `resources/remote-build.md`, `specs/dev-on-server.md` |
 | WireGuard mesh, UPnP port mapping, NetBird peer | `SreBox.WireGuardMesh`, `Nodes/{PortMapping,Netbird}.hs` | `specs/wireguard-mesh.md` |
