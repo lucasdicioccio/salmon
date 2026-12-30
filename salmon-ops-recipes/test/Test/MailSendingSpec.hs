@@ -8,7 +8,7 @@ record sets of "Salmon.Builtin.Nodes.Gcp.CloudDns" and the records of
 run here. The binary, with a stand-in for @gcloud@ and with real mail between
 real programs: @Test.MailSendingLabSpec@ in salmon-apps.
 -}
-module Test.MailSendingSpec (tests) where
+module Test.MailSendingSpec (tests, belowOf, digged, fold, rsaDer) where
 
 import Control.Monad (forM_)
 import qualified Crypto.Hash.SHA256 as SHA256

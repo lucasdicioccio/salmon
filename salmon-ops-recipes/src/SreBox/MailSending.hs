@@ -51,6 +51,11 @@ module SreBox.MailSending (
     headerChecks,
     bounceAddress,
     relayOf,
+    relayParameters,
+    providerProblems,
+    safePath,
+    accountName,
+    host,
     loginPath,
     headersPath,
 ) where
@@ -122,22 +127,38 @@ mailProblems :: MailSending -> [Text]
 mailProblems m =
     concat
         [ ["the domain " <> quoted m.mail_domain <> " is not a domain in lower case" | not (host m.mail_domain)]
-        , ["the provider's host " <> quoted p.provider_host <> " is not a name in lower case; its certificate is checked against it" | not (host p.provider_host) || Text.all (\c -> Char.isDigit c || c == '.') p.provider_host]
-        , ["the provider's port " <> tshow p.provider_port <> " is not one with a login (587, 465 or its own)" | p.provider_port < 1 || p.provider_port > 65535 || p.provider_port == 25]
-        , [what <> " " <> quoted (Text.pack f) <> " is not an absolute path of letters, digits and . _ - + @" | (what, f) <- ("the login file", m.mail_login_file) : [("the authorities' file", c) | Just c <- [p.provider_ca_file]], not (path f)]
+        , providerProblems p
+        , [what <> " " <> quoted (Text.pack f) <> " is not an absolute path of letters, digits and . _ - + @" | (what, f) <- ("the login file", m.mail_login_file) : [("the authorities' file", c) | Just c <- [p.provider_ca_file]], not (safePath f)]
         , ["the login file is " <> Text.pack loginPath <> ", which is where Postfix's copy goes" | m.mail_login_file == loginPath]
         , ["the address for replies " <> quoted m.mail_replies <> " is not a plain NAME@DOMAIN" | not (mailbox m.mail_replies)]
         , ["the address for replies " <> m.mail_replies <> " is one whose mail goes to the address for replies" | Text.toLower m.mail_replies `elem` local m]
         , ["per_hour is " <> tshow m.mail_per_hour <> ", which is not in 1..100000" | m.mail_per_hour < 1 || m.mail_per_hour > 100000]
-        , ["the account " <> quoted u <> " is not lowercase letters, digits, dashes or underscores" | u <- m.mail_sendmail_users, not (account u)]
+        , ["the account " <> quoted u <> " is not lowercase letters, digits, dashes or underscores" | u <- m.mail_sendmail_users, not (accountName u)]
         , dnsProblems m.mail_domain m.mail_dns
         ]
   where
     p = m.mail_provider
-    host t = validName t && Text.toLower t == t && not ("." `Text.isSuffixOf` t) && not (Text.any (== '_') t)
-    path f = isAbsolute f && all (\c -> Char.isAscii c && (Char.isAlphaNum c || c `elem` ("/._-+@" :: String))) f
-    account u = maybe False (\(c, _) -> Char.isAsciiLower c || c == '_') (Text.uncons u) && Text.all (\c -> Char.isAsciiLower c || Char.isDigit c || c `elem` ("-_" :: String)) u && Text.length u <= 32
     quoted t = "\"" <> t <> "\""
+
+-- | Name and port of a provider.
+providerProblems :: Provider -> [Text]
+providerProblems p =
+    ["the provider's host " <> quoted p.provider_host <> " is not a name in lower case; its certificate is checked against it" | not (host p.provider_host) || Text.all (\c -> Char.isDigit c || c == '.') p.provider_host]
+        <> ["the provider's port " <> tshow p.provider_port <> " is not one with a login (587, 465 or its own)" | p.provider_port < 1 || p.provider_port > 65535 || p.provider_port == 25]
+  where
+    quoted t = "\"" <> t <> "\""
+
+-- | A name in lower case, as certificates have it.
+host :: Text -> Bool
+host t = validName t && Text.toLower t == t && not ("." `Text.isSuffixOf` t) && not (Text.any (== '_') t)
+
+-- | An absolute path that no file here reads as more than one word.
+safePath :: FilePath -> Bool
+safePath f = isAbsolute f && all (\c -> Char.isAscii c && (Char.isAlphaNum c || c `elem` ("/._-+@" :: String))) f
+
+-- | The name of a Unix account.
+accountName :: Text -> Bool
+accountName u = maybe False (\(c, _) -> Char.isAsciiLower c || c == '_') (Text.uncons u) && Text.all (\c -> Char.isAsciiLower c || Char.isDigit c || c `elem` ("-_" :: String)) u && Text.length u <= 32
 
 -------------------------------------------------------------------------------
 
@@ -188,19 +209,23 @@ settingsOf m =
             , ("mime_header_checks", "")
             , ("nested_header_checks", "")
             , -- all of it goes to the provider, over TLS with its name checked, or waits
-              ("relayhost", relayOf p)
-            , ("smtp_tls_security_level", "secure")
-            , ("smtp_tls_secure_cert_match", "nexthop")
-            , ("smtp_tls_mandatory_protocols", ">=TLSv1.2")
-            , ("smtp_tls_CAfile", Text.pack (maybe "/etc/ssl/certs/ca-certificates.crt" id p.provider_ca_file))
-            , ("smtp_tls_wrappermode", if p.provider_port == 465 then "yes" else "no")
-            , ("smtp_sasl_auth_enable", "yes")
-            , ("smtp_sasl_password_maps", "texthash:" <> Text.pack loginPath)
-            , ("smtp_sasl_security_options", "noanonymous")
+              ("relayhost", relayOf m.mail_provider)
             ]
+                <> relayParameters m.mail_provider
         }
-  where
-    p = m.mail_provider
+
+-- | TLS with the name checked, and the login in 'loginPath': without both, nothing is said to the provider.
+relayParameters :: Provider -> [(Text, Text)]
+relayParameters p =
+    [ ("smtp_tls_security_level", "secure")
+    , ("smtp_tls_secure_cert_match", "nexthop")
+    , ("smtp_tls_mandatory_protocols", ">=TLSv1.2")
+    , ("smtp_tls_CAfile", Text.pack (maybe "/etc/ssl/certs/ca-certificates.crt" id p.provider_ca_file))
+    , ("smtp_tls_wrappermode", if p.provider_port == 465 then "yes" else "no")
+    , ("smtp_sasl_auth_enable", "yes")
+    , ("smtp_sasl_password_maps", "texthash:" <> Text.pack loginPath)
+    , ("smtp_sasl_security_options", "noanonymous")
+    ]
 
 {- | A message is from the domain, by its @From:@ line, and its replies go to
 'mail_replies' whatever it says. A name without a domain (cron's @root@) gets
