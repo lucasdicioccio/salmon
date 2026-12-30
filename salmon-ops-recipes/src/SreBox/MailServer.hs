@@ -25,6 +25,7 @@ module SreBox.MailServer (
     module SreBox.MailServer.Types,
     Report (..),
     mailServerOp,
+    mailServerWith,
     signingKeysOp,
     readKeyTexts,
 
@@ -81,7 +82,13 @@ newtype Report = RunSystemd Systemd.Report
 
 -- | The whole server. A declaration 'serverProblems' objects to is one node that says why.
 mailServerOp :: Reporter Report -> MailServer -> Op
-mailServerOp r m = refusing "mail-server" m $ packagesKept $ whole `inject` (postfix `inject` (postfixFiles `inject` ready))
+mailServerOp = mailServerWith []
+
+{- | With nodes that put the records in DNS. They come after the keys, and
+before DNS is asked for the records.
+-}
+mailServerWith :: [Op] -> Reporter Report -> MailServer -> Op
+mailServerWith records r m = refusing "mail-server" m $ packagesKept $ whole `inject` (postfix `inject` (postfixFiles `inject` ready))
   where
     owner = ownerOf m
     sd = contramap RunSystemd r
@@ -115,8 +122,9 @@ mailServerOp r m = refusing "mail-server" m $ packagesKept $ whole `inject` (pos
 
     -- a selector signs when its key is in DNS, and not before
     answers =
-        publishedLater ignoreTrack (PublishedLater (normalizeName m.server_domain) m.server_dns.dns_server ["the SPF, DKIM and DMARC records of " <> m.server_domain, "DKIM selectors: " <> Text.unwords m.server_selectors] wantedRecords 60)
-            `inject` keys
+        flip (foldl inject) [o `inject` keys | o <- records] $
+            publishedLater ignoreTrack (PublishedLater (normalizeName m.server_domain) m.server_dns.dns_server ["the SPF, DKIM and DMARC records of " <> m.server_domain, "DKIM selectors: " <> Text.unwords m.server_selectors] wantedRecords 60)
+                `inject` keys
     wantedRecords = fmap (\texts -> mailRecords m.server_domain (serverDns (\s -> maybe "" id (lookup s texts)) m)) <$> readKeyTexts m
     signing = settingsFile "signing" (signingFile m) `inject` answers
 
