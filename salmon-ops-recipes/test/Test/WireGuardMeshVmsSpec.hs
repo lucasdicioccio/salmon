@@ -19,6 +19,8 @@ copied over ssh, since the guests have no salmon of their own. What
   dropped where none does (@right@ to @left@'s), which is the mesh's input
   chain doing its work;
 * a second @up@ succeeds and leaves the peers as they were;
+* the left interface re-created by hand comes back without its key, and one
+  @up@ gives it its key, port and peer again, and the traffic returns;
 * a partition at the bridge ('detachFromBridge', the right guest's tap taken
   off the bridge) stops the traffic, and held past WireGuard's
   Reject-After-Time (180 s) the session is dead, so once healed the traffic
@@ -345,6 +347,23 @@ passesTraffic = requireWgVmPrereqs $ \fixture ->
             assertEqual "a second up moved left's peers" peersL peersL'
             assertEqual "left's peers" [Text.unpack pkR] peersL
 
+            -- the interface deleted and made again by somebody else, up and
+            -- with its address: only WG.server's check can see that its key
+            -- and port are gone, and one more pass puts them back
+            forM_
+                [ ["ip", "link", "del", meshIf]
+                , ["ip", "link", "add", "dev", meshIf, "type", "wireguard"]
+                , ["ip", "address", "add", Text.unpack (specOf "left").host_addr, "dev", meshIf]
+                , ["ip", "link", "set", "up", meshIf]
+                ]
+                (sshOrDie vmL)
+            wgShow vmL "public-key" >>= assertEqual "the new interface has no key" "(none)"
+            fixtureOrDie vmL "up"
+            wgShow vmL "public-key" >>= assertEqual "left's key is back" (Text.unpack pkL)
+            wgShow vmL "listen-port" >>= assertEqual "left's port is back" (show meshPort)
+            peersOf vmL >>= assertEqual "left's peer is back" [Text.unpack pkR]
+            waitFor "left never reached right again over the re-created interface" (pings vmL r.guest_mesh_addr)
+
             -- a partition at the bridge, held past Reject-After-Time: the
             -- handshake read just before it is the last the old session had
             hsBefore <- latestHandshake vmL pkR
@@ -368,6 +387,13 @@ passesTraffic = requireWgVmPrereqs $ \fixture ->
             pkL' <- publicKeyOf vmL
             assertEqual "the kept key is the key the peers carry" pkL pkL'
   where
+    meshIf = Text.unpack meshIface
+
+    wgShow vm field = do
+        (code, out, err) <- sshToVm vm ["wg", "show", meshIf, field]
+        unless (code == ExitSuccess) (fail ("wg show " <> field <> " failed: " <> out <> err))
+        pure (filter (not . isSpace) out)
+
     fixtureOrDie vm mode = sshOrDie vm ["/root/wg-mesh-fixture", mode, "/root/wg-mesh-host.json"]
 
     publicKeyOf vm = do

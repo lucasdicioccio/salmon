@@ -306,6 +306,7 @@ test-suite salmon-ops-recipes-test
                     , Test.PgTextSearchSpec
                     , Test.PlakarSpec
                     , Test.WireGuardSpec
+                    , Test.WireGuardServerSpec
                     , Test.WireGuardMeshSpec
                     , Test.DnsFanoutSpec
                     , Test.MicroDNSZoneSpec

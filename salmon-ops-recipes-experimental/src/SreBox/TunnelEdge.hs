@@ -140,8 +140,6 @@ module SreBox.TunnelEdge (
     serveBinaryCopy,
     postTxtLoopback,
     restartWhenStale,
-    serverChecked,
-    serverVerdict,
     standingDown,
     needsApplying,
     staleVerdict,
@@ -753,7 +751,7 @@ edgeOp r bins s = case (problems s, edgeHost s) of
                  in bins.bin_mesh{Mesh.binWg = Track $ \b -> wgOverride `inject` run plainWg b}
 
         hub :: Op
-        hub = serverChecked s (Mesh.hostOp (contramap RunMesh r) meshBins host)
+        hub = Mesh.hostOp (contramap RunMesh r) meshBins host
 
         -- after the hub, so the interface has its port and address (the
         -- prune's identity guard) and the declared peers are in place
@@ -1494,54 +1492,6 @@ microdnsBinaryInstall upload target =
                 present <- doesFileExist target
                 when present (removeFile target)
             }
-
-{- | The hub with a @check@ on its @wg-server@ node (@wg set IFACE
-listen-port P private-key F@), which has none in "Salmon.Builtin.Nodes.WireGuard"
-and so answers 'Immaterial': under @run serve@ such a node parks after its
-first pass. When the interface went away and the loop re-created it (the
-interface's own check), the re-created interface had no private key and a
-random port, and nothing set them again (seen in the Layer 2 test, F10).
-Here, on the edge only, the node asks @wg show IFACE listen-port@ and
-@public-key@ and compares the latter with @wg pubkey@ of the key file, read
-at check time and given on a pipe ('serverVerdict'). Help, notes and refs
-are unchanged; every other node is left as it is.
--}
-serverChecked :: EdgeSpec -> Op -> Op
-serverChecked s = fmap (fmap withCheck)
-  where
-    target = mkRef "wg-server" s.edge_wg_iface
-    withCheck :: Extension -> Extension
-    withCheck ext
-        | ext.ref == target = ext{check = checkServer}
-        | otherwise = ext
-    iface = Text.unpack s.edge_wg_iface
-    checkServer :: IO CheckResult
-    checkServer = do
-        (pcode, port, _) <- readCreateProcessWithExitCode (proc "wg" ["show", iface, "listen-port"]) ""
-        (kcode, pub, _) <- readCreateProcessWithExitCode (proc "wg" ["show", iface, "public-key"]) ""
-        keyFile <- doesFileExist (edgePaths s).path_wg_private_key
-        case (pcode, kcode, keyFile) of
-            (ExitSuccess, ExitSuccess, True) -> do
-                key <- ByteString.readFile (edgePaths s).path_wg_private_key
-                (dcode, derived, _) <- readCreateProcessWithExitCode (proc "wg" ["pubkey"]) key
-                pure $ case dcode of
-                    ExitSuccess -> serverVerdict s.edge_wg_port (decoded port) (decoded pub) (decoded derived)
-                    ExitFailure _ -> Failure "wg pubkey refused the key file"
-            (_, _, False) -> pure (Failure "the private key file is missing")
-            _ -> pure (Failure ("wg show " <> s.edge_wg_iface <> " failed: no such interface?"))
-    decoded = Text.strip . Text.decodeUtf8With Text.lenientDecode
-
-{- | From @wg show IFACE listen-port@, @wg show IFACE public-key@ and @wg
-pubkey@ of the key file: 'Success' when the port is the declared one and the
-interface's public key is the file's; else 'Failure' saying which (public
-keys only).
--}
-serverVerdict :: Int -> Text -> Text -> Text -> CheckResult
-serverVerdict port shownPort shownPub derived
-    | shownPub == "(none)" || Text.null shownPub = Failure "the interface has no private key"
-    | shownPort /= tshow port = Failure ("listen-port is " <> shownPort <> ", not " <> tshow port)
-    | shownPub /= derived = Failure ("the interface's public key " <> shownPub <> " is not the key file's " <> derived)
-    | otherwise = Success
 
 {- | Restarts a system unit when a file it reads (its unit file included)
 changed after its current activation began, standing on the node that

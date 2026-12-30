@@ -20,7 +20,7 @@ import qualified System.Posix.Files as Posix (setFdMode)
 import qualified System.Posix.IO as Posix
 
 import Control.Exception (IOException, bracket, onException, throwIO, try)
-import Control.Monad (unless)
+import Control.Monad (join, unless)
 import qualified Data.ByteString as ByteString
 import Data.List (nub)
 import Data.Time.Clock.POSIX (getPOSIXTime)
@@ -29,6 +29,7 @@ import Text.Read (readMaybe)
 import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text.Encoding as Text
+import qualified Data.Text.Encoding.Error as Text
 import qualified Data.Text as Text
 import qualified Data.Text.IO as Text
 import GHC.IO.Handle (Handle)
@@ -473,6 +474,19 @@ type AllowedIps = Text
 
 type PortNum = Int
 
+{- | The private key of an interface, from a file, and its listen port
+(@wg set NAME listen-port PORT private-key FILE@).
+
+'check' ('checkServerVia') asks the interface for both and compares the key
+with the file's, so an interface re-created without its key, a changed port
+and a changed key file are all seen, by @run up@ and under @run serve@, and a
+satisfied node is not applied again. A port declared as 0 means any port.
+Whether the link is up, its address and its peers are other nodes' effects.
+
+'up' refuses a key file that is there and holds no private key ('holdsKey'):
+@wg@ takes the key away from the interface when the file is empty, and may
+quote a malformed file in its error message, which is report text.
+-}
 server ::
     Reporter Report ->
     Track' (Binary "wg") ->
@@ -524,11 +538,132 @@ serverVia wrap site r wg key iface wgname privateKeyPath port =
                 , help = case site of
                     HostNetwork -> actions.help
                     InNetNs _ -> "wireguard listen port and private key of " <> wgname <> NetNs.siteSuffix site
-                , up = refuseSite site >> config r'
+                , check = checkServerVia wrap site wgname privateKeyPath port
+                , up = refuseSite site >> refuseKeyFile privateKeyPath >> config r'
                 }
   where
     cmd = SetupServer wgname port privateKeyPath
     r' = contramap (RunWg cmd) r
+
+{- | 'server''s @check@: what @wg@ says of the interface, and the public key
+of the declared key file, handed to 'serverVerdict'.
+
+The private key goes from the file to the standard input of @wg pubkey@ and
+nowhere else: not in an argument, and what the commands print on their error
+output is dropped. @wg show NAME dump@ and @private-key@ are not used, since
+they print it. The file is read only when the interface has a key to compare.
+-}
+checkServerVia :: (CreateProcess -> CreateProcess) -> NetSite -> WgName -> FilePath -> PortNum -> IO CheckResult
+checkServerVia wrap site wgname privateKeyPath port = do
+    shownPort <- ask (ShowListenPort wgname) parseListenPort
+    shownKey <- ask (ShowPublicKey wgname) parsePublicKey
+    fileKey <- case shownKey of
+        WgSays (Just _) -> publicKeyOfFile wrap privateKeyPath
+        _ -> pure Nothing
+    pure (serverVerdict port shownPort shownKey fileKey)
+  where
+    ask :: WgCommand -> (Text -> Maybe a) -> IO (WgAnswer a)
+    ask cmd parse = do
+        ran <- try (readCreateProcessWithExitCode (prepare (wgCommandVia (wrap . NetNs.atSite site)) cmd) "")
+        pure $ case ran of
+            Left (_ :: IOException) -> WgUnreadable
+            Right (code, out, err) -> wgAnswer parse code (lenient out) (lenient err)
+
+-- | The public key of a private key file, by @wg pubkey@; 'Nothing' when there is none to be had.
+publicKeyOfFile :: (CreateProcess -> CreateProcess) -> FilePath -> IO (Maybe B64PubKey)
+publicKeyOfFile wrap path = do
+    ran <- try $ do
+        key <- ByteString.readFile path
+        readCreateProcessWithExitCode (wrap (proc "wg" ["pubkey"])) key
+    pure $ case ran of
+        Right (ExitSuccess, out, _) -> join (parsePublicKey (lenient out))
+        Right (ExitFailure _, _, _) -> Nothing
+        Left (_ :: IOException) -> Nothing
+
+lenient :: ByteString.ByteString -> Text
+lenient = Text.decodeUtf8With Text.lenientDecode
+
+-- | What @wg show NAME FIELD@ came to.
+data WgAnswer a
+    = WgSays a
+    | WgNoInterface
+    | -- | not permitted, no @wg@, output that is not the field's
+      WgUnreadable
+    deriving (Eq, Show)
+
+-- | From the exit code, output and error output of @wg show NAME FIELD@.
+wgAnswer :: (Text -> Maybe a) -> ExitCode -> Text -> Text -> WgAnswer a
+wgAnswer parse ExitSuccess out _ = maybe WgUnreadable WgSays (parse out)
+wgAnswer _ (ExitFailure _) _ err
+    | "No such device" `Text.isInfixOf` err = WgNoInterface
+    | otherwise = WgUnreadable
+
+parseListenPort :: Text -> Maybe PortNum
+parseListenPort out
+    | Text.null digits || Text.length digits > 5 || not (Text.all (`elem` ['0' .. '9']) digits) = Nothing
+    | otherwise = case readMaybe (Text.unpack digits) of
+        Just p | p <= 65535 -> Just p
+        _ -> Nothing
+  where
+    digits = Text.strip out
+
+-- | @Just Nothing@ for @(none)@, an interface without a private key.
+parsePublicKey :: Text -> Maybe (Maybe B64PubKey)
+parsePublicKey out
+    | k == "(none)" = Just Nothing
+    | looksLikeKey k = Just (Just k)
+    | otherwise = Nothing
+  where
+    k = Text.strip out
+
+{- | 32 bytes in base64, as @wg@ writes and reads any key: 43 characters and a
+@=@, the last of the 43 without spare bits (@wg@ refuses those too).
+-}
+looksLikeKey :: Text -> Bool
+looksLikeKey k =
+    Text.length k == 44
+        && Text.last k == '='
+        && Text.all (`elem` alphabet) (Text.take 43 k)
+        && Text.index k 42 `elem` ("AEIMQUYcgkosw048" :: String)
+  where
+    alphabet = ['A' .. 'Z'] <> ['a' .. 'z'] <> ['0' .. '9'] <> "+/" :: String
+
+{- | The verdict on a declared port, the interface's port, its public key
+('Nothing': it has no private key) and the public key of the declared file
+('Nothing': the file is missing, unreadable or holds no key).
+
+What is known to be wrong is a 'Failure' even when the rest could not be
+read. A file with no key to compare is 'Unknown': the interface keeps the key
+it has under @serve@, and @run up@ applies, and says what is wrong with the
+file. No reason quotes a key, public or private.
+-}
+serverVerdict :: PortNum -> WgAnswer PortNum -> WgAnswer (Maybe B64PubKey) -> Maybe B64PubKey -> CheckResult
+serverVerdict port shownPort shownKey fileKey
+    | shownPort == WgNoInterface || shownKey == WgNoInterface = Failure "no such interface"
+    | shownKey == WgSays Nothing = Failure "the interface has no private key"
+    | WgSays p <- shownPort
+    , port /= 0
+    , p /= port =
+        Failure ("listen-port is " <> Text.pack (show p) <> ", not " <> Text.pack (show port))
+    | WgSays _ <- shownPort
+    , WgSays (Just k) <- shownKey
+    , Just declared <- fileKey =
+        if k == declared then Success else Failure "the interface's key is not the key file's"
+    | otherwise = Unknown
+
+{- | Throws when the file can be read and holds no private key, naming the
+path only. A file that cannot be read is left to @wg set@ to refuse.
+-}
+refuseKeyFile :: FilePath -> IO ()
+refuseKeyFile path = do
+    content <- try (ByteString.readFile path)
+    case content of
+        Left (_ :: IOException) -> pure ()
+        Right bytes -> unless (holdsKey bytes) (throwIO (userError ("no wireguard private key in " <> path)))
+
+-- | Whether a file is one key, as @wg@ reads it: whitespace may follow, not precede.
+holdsKey :: ByteString.ByteString -> Bool
+holdsKey = looksLikeKey . Text.stripEnd . lenient
 
 client ::
     Reporter Report ->
@@ -800,6 +935,8 @@ data WgCommand
     | AddPeer WgName B64PubKey (Maybe Endpoint) AllowedIps (Maybe KeepaliveSeconds)
     | RemovePeer WgName B64PubKey
     | ShowDump WgName
+    | ShowListenPort WgName
+    | ShowPublicKey WgName
     | SetEndpoint WgName B64PubKey Endpoint
     deriving (Show)
 
@@ -844,6 +981,10 @@ wgcommand = Command $ \cmd -> case cmd of
         proc "wg" ["set", Text.unpack name, "peer", Text.unpack b64pk, "remove"]
     (ShowDump name) ->
         proc "wg" ["show", Text.unpack name, "dump"]
+    (ShowListenPort name) ->
+        proc "wg" ["show", Text.unpack name, "listen-port"]
+    (ShowPublicKey name) ->
+        proc "wg" ["show", Text.unpack name, "public-key"]
     (SetEndpoint name b64pk ep) ->
         proc "wg" ["set", Text.unpack name, "peer", Text.unpack b64pk, "endpoint", Text.unpack ep]
 
