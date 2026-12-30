@@ -348,8 +348,10 @@ passesTraffic = requireWgVmPrereqs $ \fixture ->
             assertEqual "left's peers" [Text.unpack pkR] peersL
 
             -- the interface deleted and made again by somebody else, up and
-            -- with its address: only WG.server's check can see that its key
-            -- and port are gone, and one more pass puts them back
+            -- with its address, so that its own check is content: WG.server's
+            -- must not be, and one more pass puts the key and port back. (A
+            -- fixture from before that check passes too: it always applied.
+            -- See the NOTE line for which one ran.)
             forM_
                 [ ["ip", "link", "del", meshIf]
                 , ["ip", "link", "add", "dev", meshIf, "type", "wireguard"]
