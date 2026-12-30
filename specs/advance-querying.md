@@ -216,6 +216,126 @@ as that user). The tool enforces graph-shape consistency (the digest check);
 it cannot and should not try to enforce semantic safety of an operator's
 chosen exclusion set.
 
+## Why `--only` is allowed to skip a real dependency
+
+`query plan --only PATTERN` runs the nodes the patterns name and leaves every
+other node alone, also those the named ones stand on. That breaks an invariant
+of the drivers. This section says which one, what depends on it, what still
+holds without it, and what does not. It was written before the code.
+
+### The invariant
+
+When a node's `up` starts in a `run up`, each of its predecessors was, in this
+same pass, either applied, or looked at and found in place by its own `check`.
+Call it (I). An edge "A needs B" is a real dependency because of (I): A may
+assume that B's effect is there.
+
+With `--only`, (I) holds between two selected nodes and not between a selected
+node and an outside one. For an outside predecessor it becomes (I'): *the
+operator says it is in place*.
+
+### What a selection is
+
+The nodes the patterns match, and nothing else. In particular a selected node's
+dependencies are not added to it. Three reasons:
+
+1. **Both can be said.** In a declared path a node's dependencies are below it,
+   so `--only '/app/service/**'` is "the service and all it stands on" and
+   `--only '/app/service'` is "the service alone". If the dependencies were
+   always added, the second could not be said, and it is the one asked for (a
+   pass over one machine's services, not over the machine).
+2. **It errs towards doing less.** A node that nobody named is never applied.
+3. With the dependencies added there would be no outside predecessor, (I) would
+   hold, and there would be nothing to argue.
+
+### What does not depend on (I), and still holds
+
+- **Order.** No node and no edge is removed from the graph: outside nodes are
+  walked and skipped. If A needs B and B needs C, and only A and C are selected,
+  A still waits for C, through B. A smaller graph made of the selected nodes
+  would lose that.
+- **Containment.** For the same reason, if C fails, B is blocked and so is A. A
+  failure of a selected node never lets a selected node above it run.
+- **Only what was named is applied.** The decision is taken per node, before
+  anything of it runs, on the set of roots written in the plan.
+- **A second pass repairs.** salmon keeps no record of what a pass did. Every
+  node's `check` is asked again by the next pass, so a full `run up` after a
+  partial one applies what is missing, exactly as after a pass that failed half
+  way. A partial pass is no new state for the machine to be in: a pass that is
+  interrupted, or a plan that excludes the complement, leaves the same.
+- **Data is not less protected.** The nodes that destroy something ask for the
+  identity of what they destroy in their own `check` and `up`, not through a
+  predecessor. A guarded node asks its preconditions at the top of `up`, and
+  refuses there.
+
+### What does depend on (I), and what stands in for it
+
+A selected node may be applied while something it needs is missing. What happens
+then is what its `up` does. By convention it throws, so the node is `Failed`, its
+dependants are blocked and the pass exits with a failure. But an `up` that does
+not notice may leave a wrong effect: a file in a directory with the wrong owner,
+a service on last week's configuration. salmon cannot tell the two apart, which
+is why (I) exists.
+
+Nothing can replace (I) here except applying the predecessor, and that is what
+the operator asked not to do. So the pass does the next best thing, and it is
+cheap: **an outside node that a selected node stands on, directly or not, is
+asked its own `check` at its turn**, and standard error says when the answer is
+"not in place", with the reason, or "could not tell". Nodes without a `check`
+say nothing of themselves, and their number is given at the end. A full
+`run up` asks the same questions, so this costs no more than one.
+
+This is a message and not a condition. It does not stop the pass or change its
+exit code: a `check` may say "not in place" for something that does not matter
+to the selected node, and the operator has said to go on. An outside node's
+`up` never runs, whatever its `check` says.
+
+A node matched by `--exclude` is not even asked: "do not touch" is stronger than
+"not selected". That is also the way to silence a check that is slow, or that
+this user may not run.
+
+Two more things to know:
+
+- **What stands on the selection is not brought up to date.** A service outside
+  the selection does not see a configuration file changed inside it until a pass
+  that includes the service.
+- **A barrier is an edge too.** The two-phase barrier makes every deploy node
+  need every build node. Naming a deploy node without the builds runs it without
+  them; the builds are then outside predecessors like any other, asked and
+  reported.
+
+Compared to `--exclude` this adds no power: excluding everything else does the
+same to the machine. What it adds is ease, and with it the chance of a mistake,
+hence the reports above and the refusals below.
+
+### What the plan says
+
+The plan names its **roots**: the refs of the selected nodes, and the patterns
+they came from. It does not hold the complement. If the graph has a node the plan
+has never heard of (another binary, or `--force-stale-plan`), a complement would
+apply it, and roots leave it alone.
+
+| Case | What happens |
+|---|---|
+| a pattern that matches nothing, or a bare `#` | `query plan` fails and writes no plan. One bad pattern among good ones is enough: a part of what was asked is missing |
+| `--only` with `--exclude` | the roots are what `--only` matches minus what `--exclude` matches. An `--exclude` that matches nothing is refused too: a typing error there would apply a node that was to be left out |
+| nothing left after `--exclude` | `query plan` fails |
+| `--only` with `--select` | refused: `query plan` has never read `--select` |
+| a root that is not in the graph any more | `run up` applies nothing and fails, naming it, also with `--force-stale-plan`, which skips the digest check and nothing else. The other roots could run, but the pass would then report success for something it did not do |
+| the digest does not match | as for any plan: refused without `--force-stale-plan` |
+| a rewrite that batches | the rewrites are told to leave everything outside the selection alone, so a batch of packages has the selected ones only. If a rewrite does not listen and puts selected and other nodes into one, `run up` refuses: running it applies too much, and not running it too little |
+| a maintenance window | it holds selected nodes as in any pass, and says so; outside nodes are not mentioned |
+| `--phase build` | the nodes that are selected and in the build phase. None: refused |
+| an older binary reads such a plan | it must not miss the roots and apply everything. So the plan leaves out `planExcludedRefs`, which every older binary requires: it says the plan cannot be parsed, and fails |
+| this binary reads an older plan | nothing changes, and a plan made without `--only` has the same bytes as before |
+
+### Going down
+
+`run down` takes no plan yet, and refuses the option. When it does, "do not touch"
+means the same with roots: only the roots are taken down, and every other node
+stays standing. As a node that stays standing blocks the teardown of what it
+stands on, a root is then taken down only if all that stands on it goes too.
+
 ## `query show` output sketch
 
 Mirrors `run tree`'s indentation, annotating matched lines:
