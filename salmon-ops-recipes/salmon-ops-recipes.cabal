@@ -448,6 +448,7 @@ test-suite salmon-ops-recipes-test
                     , Test.CertClockVmSpec
                     , Test.PostgresVmRootfsSpec
                     , Test.TreeLockSpec
+                    , Test.PlanOnlySpec
                     , Test.QuerySpec
                     , Test.ReadinessSpec
                     , Test.RemoteOutputSpec
@@ -546,6 +547,7 @@ test-suite salmon-ops-recipes-test
     -- puts salmon-ops-self-upload-fixture on the PATH of `cabal test` (Test.SelfUploadSpec bind-mounts it)
     -- and salmon-wireguard-mesh-fixture, which Test.WireGuardMeshVmsSpec copies onto its guests
     build-tool-depends: salmon-ops:salmon-ops-self-upload-fixture
+                      , salmon-ops:salmon-ops-plan-fixture
                       , salmon-ops:salmon-ops-serve-fixture
                       , salmon-ops-recipes:salmon-wireguard-mesh-fixture
     -- Salmon.Actions.Serve reads its input handle on a forked thread, so a

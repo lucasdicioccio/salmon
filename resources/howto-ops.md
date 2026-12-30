@@ -563,7 +563,8 @@ my-salmon run serve               # reads seed declarations as lines on stdin, c
 (`run serve` is the long-running driver; see
 [`serve-supervision.md`](serve-supervision.md). There is also a `query`
 subcommand — `query show`/`query plan`/`query extract-directive` — for
-looking at or excluding part of the graph; see `specs/advance-querying.md`.)
+looking at part of the graph, excluding it, or running it alone; see
+`specs/advance-querying.md`.)
 
 You need three things (see `salmon-apps/src/Migrator.hs` as the worked,
 complete example):

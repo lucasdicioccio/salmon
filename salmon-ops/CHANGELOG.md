@@ -147,6 +147,13 @@
   `edge_unknown_name`; `AptCommand` `AptRemoveSimulated`, and `aptUninstallCommand` and `aptUninstallProcess` take an environment;
   `UserAddCommand` `AddServiceUser`; `NftCommand` `DeleteRule`; `IpLinkCommand` `SetNoMaster`; `IpCommand` `AddWgInto`;
   `Serve.Line` `Shutdown` and `ShutdownFullDown`, `Ending` `QuitRefused`. `UpDown.walk` and `UpDown.reportContained` changed type.
+* **`query plan --only PATTERN` (new): a plan that `run up --plan` follows by running the matching nodes and no other**, not even
+  what they stand on (`/a/b/**` is `b` and what it stands on). An outside node that a selected one stands on is asked its own check,
+  and standard error says when it is not in place. A pattern that matches nothing is an error, and a node of the plan that is no
+  longer in the graph stops the run. An older binary refuses such a plan. Plans without `--only` are the same, byte for byte.
+* `run up --plan` warns about an excluded node that is not in the graph. `query plan --select`, which was never read, says so.
+* `Salmon.Actions.PlanRun`, `Query.resolveOnly` (new). Breaking for code that builds or matches these: `Query.Plan` gained `planOnly`
+  (and lost its `Generic` instance), `CommandLine.QueryCommand` a `QueryPlanOnly`.
 
 ## 0.5.0.0 -- 2026-12-13
 
