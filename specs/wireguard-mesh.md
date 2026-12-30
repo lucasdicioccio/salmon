@@ -168,8 +168,9 @@ the mesh:
   directive it stays on the interface**; `WG.peersExactly` (section 4) is the node that fixes
   that, and the mesh does not use it yet.
 - A dropped policy's nft rule, or a dropped route, stays in place under every driver (no `down`).
-- `WG.server` has no `check`, so it is `Immaterial`: `wg set` runs on every pass (it is
-  idempotent) and under `serve` the node parks.
+- `WG.server`'s `check` compares the interface's listen port and public key with the declared port
+  and the key file: a satisfied node is not re-applied by `run up`, and under `serve` an interface
+  re-created without its key gets it back.
 - The interface does not survive a reboot; under `run serve` the tending loop re-creates it from
   `WG.iface`'s `check`.
 

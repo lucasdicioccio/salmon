@@ -9,6 +9,11 @@
   `journal`, `journal-replayed`, `journal-failed`, `journal-reconciled`. Refused with `--follow-switch`. For who builds on the library:
   `StartupOptions` has a third field, `startupJournal`; `Serve.Line` has `Settle`, `Serve.Report` and `Serve.ServeCommand` have new
   constructors.
+* **`WireGuard.server` has a `check`: `run up` no longer applies it again when the interface has the declared port and the key of the
+  declared file**, for every existing declaration (it ran `wg set` at each pass). An interface re-created without its key, a changed
+  port and a changed key file are noticed, and under `run serve` repaired; before, such an interface stayed without a key until the
+  next `run up`. Declarations render what they did. `up` now refuses a key file that is there and holds no key: `wg` quoted a malformed
+  one in its error message, and took the key away from the interface for an empty one. New: `checkServerVia`, `serverVerdict`.
 * **`LlamaServer`: a key file with no key in it no longer opens the server to everybody.** `llama-server` given an empty key file (or
   blank lines, or comments only) asks nobody for a key and says nothing. With `lsApiKeyFile` the server is now started through a look
   at the file, at every start: without a key it does not start, and the journal says why and names the file, not what is in it. `run
