@@ -404,20 +404,6 @@ serveTests =
             wrapped = Dag.foldDag Dag.sameRepresentative (evalDeps (standingDown "salmon-tunnel-tun.service" edge))
         assertEqual "" (describe plain) (describe wrapped)
         assertEqual "" (Dag.dagDependencies plain) (Dag.dagDependencies wrapped)
-    , testCase "the hub's wg-server check: the declared port and the key file's public key, else Failure" $ do
-        assertEqual "" Success (serverVerdict 51820 "51820" edgeKey edgeKey)
-        let failing what v = case v of
-                Failure _ -> pure ()
-                other -> assertFailure (what <> ": " <> show other)
-        failing "a re-created interface has no key" (serverVerdict 51820 "34205" "(none)" edgeKey)
-        failing "another port" (serverVerdict 51820 "34205" edgeKey edgeKey)
-        failing "another key" (serverVerdict 51820 "51820" blogKey edgeKey)
-    , testCase "the wg-server node gets a check; its help, notes and every other node are unchanged" $ do
-        let hostOp = edgeOp silent debianBinaries base
-            plain = Dag.foldDag Dag.sameRepresentative (evalDeps hostOp)
-            checked = Dag.foldDag Dag.sameRepresentative (evalDeps (serverChecked base hostOp))
-        assertEqual "" (describe plain) (describe checked)
-        assertBool "the edge has a wg-server node" (Map.member (mkRef "wg-server" ("wg-tun" :: Text)) (Dag.dagNodes plain))
     , testCase "a state directory too long for the unit's socket is refused when installing only" $ do
         let deep = "/" <> concat (replicate 30 "abc/") <> "state"
         refusedWith "unix socket path" installing{edge_state_dir = deep}

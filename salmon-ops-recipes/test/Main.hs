@@ -55,6 +55,7 @@ import qualified Test.MicroDNSZoneSpec as MicroDNSZoneSpec
 import qualified Test.ThrowawayVmsSpec as ThrowawayVmsSpec
 import qualified Test.WireGuardMeshVmsSpec as WireGuardMeshVmsSpec
 import qualified Test.NetfilterVmsSpec as NetfilterVmsSpec
+import qualified Test.WireGuardServerSpec as WireGuardServerSpec
 import qualified Test.WireGuardSpec as WireGuardSpec
 import qualified Test.NetbirdSpec as NetbirdSpec
 import qualified Test.PortMappingSpec as PortMappingSpec
@@ -431,6 +432,7 @@ main = JWTSigningSpec.unlessSigningChild . AccountOrderingSpec.unlessAccountChil
             , PgTextSearchSpec.tests
             , PlakarSpec.tests
             , WireGuardSpec.tests
+            , WireGuardServerSpec.tests
             , WireGuardMeshSpec.tests
             , DnsFanoutSpec.tests
             , MicroDNSZoneSpec.tests
