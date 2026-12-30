@@ -17,7 +17,26 @@ container.
 Each case first applies the declaration it needs; they share the containers,
 one after the other.
 -}
-module Test.MailSendingLabSpec (tests) where
+module Test.MailSendingLabSpec (
+    tests,
+
+    -- * For Test.MailServerLabSpec
+    Lab (..),
+    about,
+    awaiting,
+    buildImage,
+    digestsOf,
+    events,
+    field,
+    finallyDo,
+    image,
+    podman,
+    podmanWith,
+    put,
+    sh,
+    shTry,
+    trim,
+) where
 
 import Control.Concurrent (threadDelay)
 import Control.Exception (SomeException, bracket_, onException, try)
@@ -258,11 +277,10 @@ startLab = do
     case [b | (b, Nothing) <- found] of
         b : _ -> pure (Left ("`" <> b <> "` not found on PATH" <> (if b == "microdns" then ", nor named by SALMON_TEST_MICRODNS_BIN" else "")))
         [] -> do
-            context <- makeAbsolute "test/mail"
-            (built, out, err) <- readProcessWithExitCode "podman" ["build", "-q", "-t", image, context] ""
-            if built /= ExitSuccess
-                then pure (Left ("the image of test/mail cannot be built: " <> unwords (lines (out <> err))))
-                else do
+            built <- buildImage
+            case built of
+                Left why -> pure (Left why)
+                Right () -> do
                     pid <- getProcessID
                     let name = "salmon-mail-" <> show pid
                         binaries = concat [["-v", path <> ":/opt/" <> b <> ":ro"] | (b, Just path) <- drop 1 found]
@@ -274,6 +292,12 @@ startLab = do
                             case made of
                                 Right lab -> pure (Right lab)
                                 Left (e :: SomeException) -> removeAll name >> assertFailure (show e)
+
+buildImage :: IO (Either String ())
+buildImage = do
+    context <- makeAbsolute "test/mail"
+    (built, out, err) <- readProcessWithExitCode "podman" ["build", "-q", "-t", image, context] ""
+    pure (if built == ExitSuccess then Right () else Left ("the image of test/mail cannot be built: " <> unwords (lines (out <> err))))
 
 image :: String
 image = "localhost/salmon-test-mail-lab"
@@ -788,12 +812,14 @@ secrets lab = do
     usually lab
     said <- concat <$> readIORef lab.labSaid
     logs <- sh lab "sender" "journalctl --no-pager; cat /etc/postfix/main.cf /etc/postfix/salmon-headers /etc/lab/server.json; systemctl show postfix; ps axeww"
-    digests <- concat <$> mapM digestsOf [p' <> end | p <- [password, password2], p' <- [p, "apikey:" <> p, "[smtp.provider.test]:587 apikey:" <> p], end <- ["", "\n"]]
+    digests <- concat <$> mapM (digestsOf lab) [p' <> end | p <- [password, password2], p' <- [p, "apikey:" <> p, "[smtp.provider.test]:587 apikey:" <> p], end <- ["", "\n"]]
     assertEqual "digests to look for" (12 * 11) (length (filter ((>= 16) . length) digests))
     assertBool "something was said" (length said > 1000 && length logs > 1000)
     assertEqual "" [] [take 6 w | w <- [password, password2] <> map (take 10) (digests <> map (map urlSafe) digests), w `isInfixOf` said || w `isInfixOf` logs]
   where
     -- salmon's own fingerprints are twelve characters of this
     urlSafe c = case c of '+' -> '-'; '/' -> '_'; _ -> c
-    digestsOf :: String -> IO [String]
-    digestsOf = fmap lines . podmanWith ["exec", "-i", lab.labName <> "-provider", "sh", "-ec", "cat >/tmp/x; base64 -w0 /tmp/x; echo; for h in md5 sha1 sha256 sha512 blake2b512; do openssl dgst -$h -r /tmp/x | cut -d' ' -f1; openssl dgst -$h -binary /tmp/x | base64 -w0; echo; done; rm /tmp/x"]
+
+-- | A text in base64, and its digests in hexadecimal and base64.
+digestsOf :: Lab -> String -> IO [String]
+digestsOf lab = fmap lines . podmanWith ["exec", "-i", lab.labName <> "-provider", "sh", "-ec", "cat >/tmp/x; base64 -w0 /tmp/x; echo; for h in md5 sha1 sha256 sha512 blake2b512; do openssl dgst -$h -r /tmp/x | cut -d' ' -f1; openssl dgst -$h -binary /tmp/x | base64 -w0; echo; done; rm /tmp/x"]
