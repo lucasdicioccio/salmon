@@ -9,8 +9,9 @@ import Control.Concurrent.MVar (newEmptyMVar, putMVar)
 import Control.Concurrent.STM (atomically, writeTChan)
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import Control.Applicative ((<|>))
-import Control.Monad (forM, forM_, void, when)
+import Control.Monad (forM, forM_, join, unless, void, when)
 import Data.Foldable (traverse_)
+import qualified Data.List.NonEmpty as NEList
 import Control.Monad.Identity
 import Data.Aeson (FromJSON (..), ToJSON, eitherDecode, encode)
 import Data.Aeson.Types (parseEither)
@@ -60,6 +61,7 @@ import qualified Salmon.Actions.Follow.Scheduler as Scheduler
 import qualified Salmon.Actions.Follow.Signature as Signature
 import qualified Salmon.Actions.Follow.Switch as Switch
 import Salmon.Actions.Help as Help
+import qualified Salmon.Actions.PlanRun as PlanRun
 import qualified Salmon.Actions.Query as Query
 import qualified Salmon.Actions.Serve as Serve
 import qualified Salmon.Actions.Serve.Certificate as Certificate
@@ -478,6 +480,9 @@ data QueryCommand
       QueryShow !QuerySelection !Bool !Bool
     | -- | @query plan@: emit a 'Query.Plan' (JSON) for @run up --plan@.
       QueryPlan !QuerySelection !Bool
+    | -- | @query plan --only@: a 'Query.Plan' that names what alone to run.
+      -- First the @--only@ patterns; @--select@ is refused beside them.
+      QueryPlanOnly ![Text] !QuerySelection !Bool
     | -- | @query extract-directive@: recover an embedded directive from a
       -- 'Query.Plan' file made with @query plan --embed-directive@.
       QueryExtractDirective !FilePath
@@ -508,7 +513,7 @@ instance (ParseRecord seed) => ParseRecord (Command seed) where
                     , commandGroup "Salmon Commands."
                     ]
         cfg = progDesc "Prints a config."
-        qry = progDesc "Inspects, or plans an exclusion against, a directive on stdin."
+        qry = progDesc "Inspects a directive on stdin, or plans a run of part of it."
         run = progDesc "Runs a config."
 
 runCommandParser :: Parser RunCommand
@@ -863,7 +868,7 @@ runCommandParser =
                 ( strOption
                     ( long "plan"
                         <> Options.Applicative.metavar "FILE"
-                        <> Options.Applicative.help "A `query plan`-emitted Plan: force-skip its excluded nodes."
+                        <> Options.Applicative.help "A `query plan`-emitted Plan: skip its excluded nodes, or run only the nodes it names (`query plan --only`)."
                     )
                 )
             <*> switch
@@ -940,7 +945,7 @@ queryCommandParser =
     hsubparser $
         mconcat
             [ command "show" (info showP (progDesc "Prints the directive's tree, annotating [selected]/[excluded] nodes."))
-            , command "plan" (info planP (progDesc "Emits a Plan (JSON) excluding --exclude matches."))
+            , command "plan" (info planP (progDesc "Emits a Plan (JSON) for `run up --plan`: everything but the --exclude matches, or only the --only ones."))
             , command "extract-directive" (info extractP (progDesc "Prints a plan file's embedded directive (see `query plan --embed-directive`)."))
             ]
   where
@@ -960,8 +965,9 @@ queryCommandParser =
                     <> Options.Applicative.help "Print each node's help text on an indented line (\"  # ...\") below its path."
                 )
     planP =
-        QueryPlan
-            <$> selectionP
+        (\only -> if null only then QueryPlan else QueryPlanOnly only)
+            <$> many (Text.pack <$> strOption (long "only" <> Options.Applicative.metavar "PATTERN" <> Options.Applicative.help "Plan to run the matching nodes and no other, not even what they stand on (/a/b/** is b and what it stands on). May repeat; union, minus --exclude. A pattern that matches nothing is an error."))
+            <*> selectionP
             <*> switch
                 ( long "embed-directive"
                     <> Options.Applicative.help "Embed the directive itself in the plan, so `query extract-directive` can recover it later without the original directive on hand."
@@ -1184,7 +1190,7 @@ execCommandOrSeedHooked hooks serveR r rewrites0 genBase traceBase cmd = do
     case cmd of
         (Run (RunUp Nothing _ fmt wins override phase asking)) -> withAsk asking $ \ask -> do
             (upR, sayContained) <- countingContained (updownFor fmt)
-            result <- listening fmt $ withGraph (runUp ask upR (windowsFor wins override) phase Set.empty)
+            result <- listening fmt $ withGraph (runUp ask upR (windowsFor wins override) phase Nothing)
             sayContained
             exitWithVerdict result
         (Run (RunUp (Just planPath) forceStale fmt wins override phase asking)) -> withAsk asking $ \ask -> do
@@ -1199,7 +1205,7 @@ execCommandOrSeedHooked hooks serveR r rewrites0 genBase traceBase cmd = do
                         let actual = Query.digestBytes dirBytes
                         let expected = Query.planDirectiveDigest plan
                         if actual == expected
-                            then runUp ask upR (windowsFor wins override) phase (Set.fromList (Query.planExcludedRefs plan)) op
+                            then runUp ask upR (windowsFor wins override) phase (Just plan) op
                             else
                                 if forceStale
                                     then do
@@ -1209,7 +1215,7 @@ execCommandOrSeedHooked hooks serveR r rewrites0 genBase traceBase cmd = do
                                                 <> ", this directive hashes to "
                                                 <> Text.unpack actual
                                                 <> "); proceeding due to --force-stale-plan"
-                                        runUp ask upR (windowsFor wins override) phase (Set.fromList (Query.planExcludedRefs plan)) op
+                                        runUp ask upR (windowsFor wins override) phase (Just plan) op
                                     else do
                                         putStrLn $
                                             "refusing to run stale plan: plan expects digest "
@@ -1586,9 +1592,21 @@ execCommandOrSeedHooked hooks serveR r rewrites0 genBase traceBase cmd = do
                 let cograph = runIdentity (expand op)
                 computed <- computedRewritten op
                 let (_, excluded) = Query.resolveRewrittenSelectors cograph computed sel exc
-                let embedded = if embedDirective then Just (Text.decodeUtf8 (LBysteString.toStrict dirBytes)) else Nothing
-                let plan = Query.Plan (Query.digestBytes dirBytes) (Set.toList excluded) exc embedded
-                LBysteString.putStr (encode plan)
+                LBysteString.putStr (encode (planOf dirBytes embedDirective (Set.toList excluded) exc Nothing))
+                unless (null sel) $
+                    hPutStrLn stderr "warning: query plan does not read --select, and this plan leaves out the --exclude matches only; to run only some nodes, use --only"
+        (Query (QueryPlanOnly only (QuerySelection sel exc) embedDirective)) -> do
+            withGraphAndBytes $ \dirBytes op -> do
+                computed <- computedRewritten op
+                let resolved
+                        | null sel = Query.resolveOnly (runIdentity (expand op)) computed only exc
+                        | otherwise = Left ["--only and --select do not go together"]
+                    refusal whys = do
+                        forM_ whys $ \why -> hPutStrLn stderr ("query plan: " <> Text.unpack why)
+                        exitFailure
+                (roots, excluded) <- either refusal pure resolved
+                let chosen = (`Query.Only` only) <$> NEList.nonEmpty (Set.toList roots)
+                LBysteString.putStr (encode (planOf dirBytes embedDirective (Set.toList excluded) exc chosen))
         (Query (QueryExtractDirective planPath)) -> do
             planBytes <- LBysteString.readFile planPath
             case eitherDecode planBytes of
@@ -1607,6 +1625,10 @@ execCommandOrSeedHooked hooks serveR r rewrites0 genBase traceBase cmd = do
             LBysteString.putStr $ encode dir
   where
     nat = pure . runIdentity
+
+    planOf :: LBysteString.ByteString -> Bool -> [Ref] -> [Text] -> Maybe Query.Only -> Query.Plan
+    planOf dirBytes embed excluded patterns =
+        Query.Plan (Query.digestBytes dirBytes) excluded patterns (if embed then Just (Text.decodeUtf8 (LBysteString.toStrict dirBytes)) else Nothing)
 
     -- what `status` answers is followed by the certificates, to whoever asked
     sayingCertificates :: Certificate.Certificates -> Reporter (Serve.Attributed Serve.Report) -> Reporter (Serve.Attributed Serve.Report)
@@ -1730,9 +1752,9 @@ execCommandOrSeedHooked hooks serveR r rewrites0 genBase traceBase cmd = do
         pure (reportBoth r' counter, say)
 
     {- | @run up@: everything in this one directive's graph is wanted up, so
-    that is the rewrites' 'phaseDesired'. @excluded@ (a plan's skipped
-    refs) is what they must not collect: batching a node the operator asked
-    to skip would run it anyway, under another node's name.
+    that is the rewrites' 'phaseDesired'. What the plan leaves alone
+    ('PlanRun.leftAlone') is what they must not collect: batching a node the
+    operator asked to skip would run it anyway, under another node's name.
 
     Exclusion is a 'UpDown.Gate' rather than 'Query.forceSkip' precisely so it
     composes with collections — a batch is worth running iff some member of
@@ -1742,28 +1764,65 @@ execCommandOrSeedHooked hooks serveR r rewrites0 genBase traceBase cmd = do
     Questions nobody has answered ("Salmon.Builtin.Question") are listed on
     standard error once the pass is over. With someone to ask, they are asked
     instead, all together, and what was not done is run again, until none is
-    left or none of them got an answer. -}
-    runUp :: Maybe Ask.Ask -> Reporter (UpDown.Report Extension) -> UpDown.Gate Extension -> Maybe PassPhase -> Set Ref -> Op -> IO UpDown.Verdict
-    runUp ask r' windowGate phase excluded op = do
+    left or none of them got an answer.
+
+    A plan that names what to run ("Salmon.Actions.PlanRun") is refused as a
+    whole when it cannot be followed, and then nothing runs. -}
+    runUp :: Maybe Ask.Ask -> Reporter (UpDown.Report Extension) -> UpDown.Gate Extension -> Maybe PassPhase -> Maybe Query.Plan -> Op -> IO UpDown.Verdict
+    runUp ask r' windowGate phase plan op = do
         dag <- UpDown.expandDag r' nat op
+        let excluded = maybe Set.empty (PlanRun.leftAlone dag) plan
         let computed = Rewrite.rewrite rewrites (Phase (Set.fromList (Dag.dagOrder dag)) excluded) dag
-        let gate = bothGates windowGate (excluding computed excluded)
-        case phase of
-            Nothing -> asking gate (Rewrite.computedDag computed) Set.empty
+        forM_ (foldMap (PlanRun.excludedAbsent dag computed) plan) $ Text.hPutStrLn stderr
+        case traverse (PlanRun.choose dag computed) plan of
+            Left whys -> do
+                forM_ whys $ \why -> Text.hPutStrLn stderr ("refusing to run: " <> why)
+                pure UpDown.PassFailed
+            Right chosen -> case (,) <$> plan <*> join chosen of
+                Nothing -> runWith computed (bothGates windowGate (excluding computed excluded)) Nothing
+                named -> runWith computed windowGate named
+      where
+        runWith computed gate chosen = case phase of
+            Nothing -> onlyChosen computed gate chosen
             -- only --phase build parses ('passPhaseOnly')
             Just _ -> case buildPhaseGate (Rewrite.computedDag computed) of
                 Left err -> do
                     hPutStrLn stderr ("refusing --phase build: " <> err)
                     pure UpDown.PassFailed
-                Right (selected, phaseGate) -> do
-                    hPutStrLn stderr $
-                        "--phase build: running "
-                            <> show (Set.size selected)
-                            <> " of "
-                            <> show (length (Dag.dagOrder (Rewrite.computedDag computed)))
-                            <> " nodes, skipping the rest"
-                    asking (bothGates phaseGate gate) (Rewrite.computedDag computed) Set.empty
-      where
+                Right (selected, phaseGate) -> case chosen of
+                    Nothing -> do
+                        sayBuildPhase computed selected
+                        asking (bothGates phaseGate gate) (Rewrite.computedDag computed) Set.empty
+                    Just (p, c) -> case PlanRun.within computed p selected c of
+                        Nothing -> do
+                            hPutStrLn stderr "refusing --phase build: the plan names no node of the build phase"
+                            pure UpDown.PassFailed
+                        Just c' -> onlyChosen computed gate (Just (p, c'))
+
+        sayBuildPhase computed selected =
+            hPutStrLn stderr $
+                "--phase build: running "
+                    <> show (Set.size selected)
+                    <> " of "
+                    <> show (length (Dag.dagOrder (Rewrite.computedDag computed)))
+                    <> " nodes, skipping the rest"
+
+        -- the chosen nodes come first: a window has nothing to say about a
+        -- node that would not run anyway
+        onlyChosen computed gate = \case
+            Nothing -> asking gate (Rewrite.computedDag computed) Set.empty
+            Just (_, c) -> do
+                hPutStrLn stderr $
+                    "this plan names what to run: "
+                        <> show (Set.size (PlanRun.chosenRuns c))
+                        <> " of "
+                        <> show (length (Dag.dagOrder (Rewrite.computedDag computed)))
+                        <> " nodes, skipping the rest"
+                (chosenGate, sayRest) <- PlanRun.lookingAtOutside (Text.hPutStrLn stderr . ("run up: " <>)) c
+                verdict <- asking (bothGates chosenGate gate) (Rewrite.computedDag computed) Set.empty
+                sayRest
+                pure verdict
+
         -- a node an earlier pass brought up is not run again: one without a
         -- check would be
         asking :: UpDown.Gate Extension -> Dag.Dag Extension -> Set Ref -> IO UpDown.Verdict

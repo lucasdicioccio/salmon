@@ -127,8 +127,8 @@ before anyone builds L3. The querying work already landed, so:
 ```sh
 my-salmon config ... > directive.json
 
-# everything the unprivileged builder owns
-my-salmon query plan --select '/**/cabal-build/**' --select '/**/git-repo/**' \
+# what the unprivileged builder owns, and nothing else
+my-salmon query plan --only '/**/cabal-build/**' --only '/**/git-repo/**' \
   < directive.json > builder.plan
 # everything else
 my-salmon query plan --exclude '/**/cabal-build/**' --exclude '/**/git-repo/**' \

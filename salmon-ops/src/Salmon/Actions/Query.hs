@@ -42,6 +42,7 @@ module Salmon.Actions.Query (
     pathedNodes,
     resolveSelectors,
     resolveRewrittenSelectors,
+    resolveOnly,
 
     -- * Applying an exclusion set
     forceSkip,
@@ -53,16 +54,20 @@ module Salmon.Actions.Query (
 
     -- * Plans
     Plan (..),
+    Only (..),
     digestBytes,
 ) where
 
 import Control.Comonad.Cofree (Cofree (..))
-import Data.Aeson (FromJSON, ToJSON)
+import Data.Aeson (FromJSON (..), ToJSON (..), object, withObject, (.:), (.:?), (.=))
+import qualified Data.Aeson.KeyMap as KeyMap
 import qualified Data.ByteString as ByteString
 import qualified Data.ByteString.Lazy as LByteString
 import qualified Crypto.Hash.SHA256 as SHA256
+import Control.Monad (when)
 import Data.Foldable (toList, traverse_)
 import qualified Data.List as List
+import qualified Data.List.NonEmpty as NEList
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import Data.Set (Set)
@@ -70,7 +75,6 @@ import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.IO as Text
-import GHC.Generics (Generic)
 import Numeric (showHex)
 
 import Salmon.Actions.Help (pathText)
@@ -497,39 +501,75 @@ resolveRewrittenSelectors cograph computed selectPatterns excludePatterns =
     o = outline cograph
     allRefs = outlineRefs o
 
-    (selRefPats, selPathPats) = List.partition isRefPattern selectPatterns
-    (excRefPats, excPathPats) = List.partition isRefPattern excludePatterns
-
-    matchesOf :: [Text] -> [Text] -> Set Ref
-    matchesOf pathPats refPats =
-        Set.unions [matchOutline (parsePattern pat) o | pat <- pathPats]
-            `Set.union` Set.unions (map matchRefPattern refPats)
+    matchesOf :: [Text] -> Set Ref
+    matchesOf = Set.unions . map (matchSelector o computed)
 
     -- an empty select list still means "everything", exactly as
-    -- 'resolveSelectors' — checked against the *combined* pattern list, not
-    -- just its path half, or a select made of nothing but '#'-patterns
-    -- would silently widen to "everything" instead of narrowing to what was
-    -- actually asked for.
-    selectedBase = if null selectPatterns then allRefs else matchesOf selPathPats selRefPats
-    excluded = matchesOf excPathPats excRefPats
+    -- 'resolveSelectors'.
+    selectedBase = if null selectPatterns then allRefs else matchesOf selectPatterns
+    excluded = matchesOf excludePatterns
     selected = selectedBase `Set.difference` excluded
 
-    isRefPattern :: Text -> Bool
-    isRefPattern = Text.isPrefixOf "#"
-
+-- | Every declared node one pattern names: a path glob, or a @#ref@.
+matchSelector :: Outline -> Rewritten Extension -> Text -> Set Ref
+matchSelector o computed pat = case Text.stripPrefix "#" pat of
+    Nothing -> matchOutline (parsePattern pat) o
+    Just fragment -> matchRefFragment fragment
+  where
     -- every declared 'Ref' a '#'-pattern resolves to: its direct matches
     -- among declared nodes, plus every declared member of a matching
     -- computed (rewrite-introduced) node.
-    matchRefPattern :: Text -> Set Ref
-    matchRefPattern pat = declaredHits `Set.union` viaComputed
+    matchRefFragment :: Text -> Set Ref
+    matchRefFragment fragment = declaredHits `Set.union` viaComputed
       where
-        fragment = Text.drop 1 pat
-        declaredHits = Set.filter (matchesRefFragment fragment) allRefs
+        declaredHits = Set.filter (matchesRefFragment fragment) (outlineRefs o)
         computedHits = [cref | cref <- Map.keys (Dag.dagNodes computed.computedDag), matchesRefFragment fragment cref]
         viaComputed = Set.unions (map (Rewrite.membersOf computed) computedHits)
 
     matchesRefFragment :: Text -> Ref -> Bool
     matchesRefFragment fragment ref = fragment `Text.isPrefixOf` shortRef ref || fragment `Text.isPrefixOf` unRef ref
+
+{- | What @query plan --only@ selects: the roots (what the first patterns
+match, minus what the second ones do) and the excluded nodes. The patterns
+are those of 'resolveRewrittenSelectors', and a root's dependencies are not
+added to it.
+
+'Left' says, one line each, everything that is wrong with the patterns: one
+that matches nothing on either side, a @#@ with nothing after it (which is a
+prefix of every ref), or no root left. Unlike an empty @--select@, nothing
+here ever means "everything".
+-}
+resolveOnly ::
+    Cofree Graph Op ->
+    Rewritten Extension ->
+    -- | @--only@
+    [Text] ->
+    -- | @--exclude@
+    [Text] ->
+    Either [Text] (Set Ref, Set Ref)
+resolveOnly cograph computed onlyPats excludePats
+    | not (null wrong) = Left wrong
+    | Set.null roots = Left ["nothing is left to run: --exclude leaves out all that --only names"]
+    | otherwise = Right (roots, excluded)
+  where
+    o = outline cograph
+    resolved flag pats = [(flag, pat, matchSelector o computed pat) | pat <- pats]
+    only = resolved "--only" onlyPats
+    exclude = resolved "--exclude" excludePats
+    matched = Set.unions . map (\(_, _, refs) -> refs)
+    excluded = matched exclude
+    roots = matched only `Set.difference` excluded
+
+    wrong :: [Text]
+    wrong =
+        ["--only names no node: no pattern given" | null onlyPats]
+            <> [flag <> " " <> pat <> why | (flag, pat, refs) <- only <> exclude, Just why <- [complaint pat refs]]
+
+    complaint :: Text -> Set Ref -> Maybe Text
+    complaint pat refs
+        | pat == "#" = Just " would match every node: a ref is missing after the #"
+        | Set.null refs = Just " matches no node"
+        | otherwise = Nothing
 
 -------------------------------------------------------------------------------
 
@@ -602,7 +642,8 @@ renderAnnotated cograph selected excluded dedupe showDescriptions =
 
 -------------------------------------------------------------------------------
 
-{- | An exclusion plan resolved against one specific directive.
+{- | A plan resolved against one specific directive: what to leave out, or
+('planOnly') what alone to run.
 
 'planDirective' is populated only when @query plan@ is run with
 @--embed-directive@ — by default a plan is a small companion file that
@@ -618,11 +659,73 @@ data Plan = Plan
     , planExcludedRefs :: [Ref]
     , planExcludedPatterns :: [Text]
     , planDirective :: Maybe Text
+    , planOnly :: Maybe Only
+    -- ^ With 'Nothing', everything but the excluded nodes is wanted.
     }
-    deriving (Show, Eq, Generic)
+    deriving (Show, Eq)
 
-instance ToJSON Plan
-instance FromJSON Plan
+{- | A plan that names what to run (@query plan --only@): these nodes and no
+other. See "Why @--only@ is allowed to skip a real dependency" in
+@specs\/advance-querying.md@.
+-}
+data Only = Only
+    { onlyRoots :: NEList.NonEmpty Ref
+    -- ^ The selected nodes, the excluded ones already taken out. Never none:
+    -- a plan that runs nothing is not written, and not read.
+    , onlyPatterns :: [Text]
+    -- ^ kept for humans re-reading the file
+    }
+    deriving (Show, Eq)
+
+{- | Without 'planOnly', exactly the object this always was. With it, the
+exclusions move into the @planOnly@ object and the top-level
+@planExcludedRefs@ is __absent__: a binary from before 'planOnly' ignores keys
+it does not know, and would run everything but the exclusions. It does insist
+on @planExcludedRefs@, so it refuses the file instead.
+-}
+instance ToJSON Plan where
+    toJSON plan = object $ case plan.planOnly of
+        Nothing ->
+            [ "planExcludedRefs" .= plan.planExcludedRefs
+            , "planExcludedPatterns" .= plan.planExcludedPatterns
+            ]
+                <> common
+        Just only ->
+            ( "planOnly"
+                .= object
+                    [ "roots" .= only.onlyRoots
+                    , "patterns" .= only.onlyPatterns
+                    , "excludedRefs" .= plan.planExcludedRefs
+                    , "excludedPatterns" .= plan.planExcludedPatterns
+                    ]
+            )
+                : common
+      where
+        common =
+            [ "planDirectiveDigest" .= plan.planDirectiveDigest
+            , "planDirective" .= plan.planDirective
+            ]
+
+instance FromJSON Plan where
+    parseJSON = withObject "Plan" $ \v ->
+        if KeyMap.member "planOnly" v
+            then do
+                when (KeyMap.member "planExcludedRefs" v) $
+                    fail "both planOnly and planExcludedRefs: not a plan `query plan` writes"
+                only <- v .: "planOnly"
+                Plan
+                    <$> v .: "planDirectiveDigest"
+                    <*> only .: "excludedRefs"
+                    <*> only .: "excludedPatterns"
+                    <*> v .:? "planDirective"
+                    <*> (Just <$> (Only <$> only .: "roots" <*> only .: "patterns"))
+            else
+                Plan
+                    <$> v .: "planDirectiveDigest"
+                    <*> v .: "planExcludedRefs"
+                    <*> v .: "planExcludedPatterns"
+                    <*> v .:? "planDirective"
+                    <*> pure Nothing
 
 {- | sha256 of raw bytes, hex-encoded. Callers must hash the exact bytes read
 off stdin, never a re-'Data.Aeson.encode'd value (aeson gives no

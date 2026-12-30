@@ -11,6 +11,7 @@ module Test.QuerySpec (tests) where
 
 import Control.Monad.Identity (runIdentity)
 import Data.IORef (modifyIORef', newIORef, readIORef)
+import qualified Data.List.NonEmpty as NEList
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import Data.Text (Text)
@@ -19,18 +20,19 @@ import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
 
 import qualified Salmon.Actions.Query as Query
-import Salmon.Actions.UpDown (Report (..))
+import qualified Salmon.Actions.PlanRun as PlanRun
+import Salmon.Actions.UpDown (Report (..), upDag)
 import Salmon.Builtin.Extension (Extension (..), Op, deps, evalDeps, nodeps, op, ref, up)
 import qualified Salmon.Builtin.Nodes.Debian.Package as Debian
-import Salmon.Op.Actions (extension)
+import Salmon.Op.Actions (extension, shorthand)
 import Salmon.Op.Eval (expand)
 import qualified Salmon.Op.Dag as Dag
 import Salmon.Op.OpGraph (inject)
-import Salmon.Op.Ref (Ref, mkRef)
+import Salmon.Op.Ref (Ref, mkRef, unRef)
 import qualified Salmon.Op.Rewrite as Rewrite
 import Salmon.Reporter (silent)
 
-import Test.Harness (runUpCapturing)
+import Test.Harness (capture, runUpCapturing)
 import Test.PathListReference (outlinePathsUncapped)
 
 tests :: TestTree
@@ -51,6 +53,8 @@ tests =
         , testCase "resolveRewrittenSelectors: a #ref selector addressing a batch expands to its declared members" rewrittenRefSelectorExpandsABatch
         , testCase "resolveRewrittenSelectors: a path and a #ref selector combine" rewrittenPathAndRefSelectorsCombine
         , testCase "resolveRewrittenSelectors: an empty --select still means everything when --exclude is #ref-only" rewrittenEmptySelectStillMeansEverything
+        , testCase "a plan with roots: outside predecessors are Skip, selected nodes are applied in order" onlyRunsTheRootsInOrder
+        , testCase "a plan that excludes a node absent from the graph is warned about" absentExclusionIsWarned
         ]
 
 patternMatching :: IO ()
@@ -371,3 +375,31 @@ rewrittenEmptySelectStillMeansEverything = do
         allRefs = Set.fromList (map snd (Query.pathedRefs cograph))
     assertEqual "everything but the excluded ref" (allRefs `Set.difference` Set.singleton (pkgRef "git")) selected
     assertEqual "exactly the excluded ref" (Set.singleton (pkgRef "git")) excluded
+
+-- | @root@ and @shared@ are selected, and @a@ and @b@ between them are not.
+-- More of this is in "Test.PlanOnlySpec".
+onlyRunsTheRootsInOrder :: IO ()
+onlyRunsTheRootsInOrder = do
+    let computed = computedFor [] sharedGraph
+        dag = Rewrite.computedDag computed
+    (roots, _) <- either (assertFailure . show) pure (Query.resolveOnly (runIdentity (expand sharedGraph)) computed ["/root", "/root/a/shared"] [])
+    let plan = Query.Plan "digest" [] [] Nothing ((`Query.Only` []) <$> NEList.nonEmpty (Set.toList roots))
+    chosen <- either (assertFailure . show) (maybe (assertFailure "a plan without roots") pure) (PlanRun.choose dag computed plan)
+    (gate, _) <- PlanRun.lookingAtOutside (const (pure ())) chosen
+    (reporter, readBack) <- capture
+    ok <- upDag gate reporter dag
+    reports <- readBack
+    assertBool "the pass converged" ok
+    assertEqual "applied, what is stood on first" ["shared", "root"] [shorthand act | Done act <- reports]
+    assertEqual "skipped" (Set.fromList ["a", "b"]) (Set.fromList [shorthand act | Skip act <- reports])
+
+absentExclusionIsWarned :: IO ()
+absentExclusionIsWarned = do
+    let computed = computedFor [] sharedGraph
+        there = mkRef "leaf" ("shared" :: Text)
+        gone = mkRef "leaf" ("gone" :: Text)
+        plan = Query.Plan "digest" [there, gone] [] Nothing Nothing
+    assertEqual
+        "one line, for the one that is gone"
+        ["warning: this plan excludes a node that doesn't exist in this graph: #" <> Query.shortRef gone <> " (" <> unRef gone <> ")"]
+        (PlanRun.excludedAbsent (Rewrite.computedDag computed) computed plan)

@@ -5,9 +5,10 @@ Status: implemented. `query show`/`query plan`/`query extract-directive`,
 nodes), the `Plan` artifact with its directive digest, `run up --plan`
 (`--force-stale-plan` as the dumb escape hatch), and `forceSkip` all shipped in
 `Salmon.Actions.Query` and `Salmon.Builtin.CommandLine`; `serve`'s
-`status`/`query`/`converge --select` reuse the same resolver. Still open as
-written below: re-validating a plan's refs at `run` time, tag-based addressing,
-selection-only execution, and a plan for `downTree`. Where the code differs
+`status`/`query`/`converge --select` reuse the same resolver. Selection-only
+plans (`query plan --only`) and the check of a plan's refs at `run` time came
+later (`Salmon.Actions.PlanRun`). Still open as written below: a plan for
+`downTree`. Tag-based addressing is decided against. Where the code differs
 from the design, "Deviations from this design" at the end says how and why.
 Open question 2 is settled (see there). Kept as the design record.
 
@@ -39,7 +40,8 @@ Goals:
 
 Non-goals (v1):
 - Running *only* a subtree in isolation (as opposed to "everything, minus
-  some exclusions") — interesting, but a distinct feature; see "Future work".
+  some exclusions") — interesting, but a distinct feature; see "Future work"
+  (built since, as `query plan --only`).
 - A general boolean query language (intersection, negation of a whole
   expression, etc.) — v1 covers union-of-selections minus union-of-exclusions,
   which is what the motivating use case needs.
@@ -158,7 +160,10 @@ my-salmon config <seed-args> | my-salmon query show --select '/initialize/chown/
 # build an exclusion plan
 my-salmon config <seed-args> | my-salmon query plan --exclude '/initialize/passwordless' > plan.json
 
-# apply it
+# or a plan that names what alone to run
+my-salmon config <seed-args> | my-salmon query plan --only '/initialize/chown/**' > plan.json
+
+# apply either
 my-salmon config <seed-args> | my-salmon run up --plan plan.json
 ```
 
@@ -358,6 +363,9 @@ Mirrors `run tree`'s indentation, annotating matched lines:
   the digest already pins the whole directive, this may be redundant, but a
   friendlier error message ("this plan excludes a node that doesn't exist in
   this graph") might be worth the extra check.
+  **Built:** a warning on standard error for each excluded `Ref` that is neither
+  in the declared graph nor in the rewritten one, and the pass goes on. A plan's
+  missing *root* is a refusal instead (see "What the plan says").
 - `--force-stale-plan`: allow proceeding on a digest mismatch by re-resolving
   `planExcludedPatterns` (not `planExcludedRefs`) against the new directive?
   That would make the plan resilient to some classes of directive drift
@@ -392,7 +400,9 @@ Mirrors `run tree`'s indentation, annotating matched lines:
   the plan as explicit roots rather than an inverted exclusion set. The
   correctness argument for breaking the "predecessor is a real dependency"
   invariant is written in this spec, as its own section, before any code.
-- The same `Plan`/digest idea applied to `downTree`, once teardown gets a
+  **Built:** "Why `--only` is allowed to skip a real dependency" is that section.
+  The selection is the named nodes and not what they stand on, which `/**` asks for.
+- Not built yet: the same `Plan`/digest idea applied to `downTree`, once teardown gets a
   `prelim`-equivalent.
   **Decided (owner, 2026-09-26):** `downTreeWith` already takes a `Gate`, so the
   blocker is gone. A node excluded going down stays standing, so its
@@ -414,6 +424,10 @@ Mirrors `run tree`'s indentation, annotating matched lines:
   a self-contained, replayable artifact, for example for an audit trail.
   `query extract-directive PLAN` prints the embedded directive, so callers
   never read the field directly.
+- **`Plan` gained `planOnly`** (`query plan --only`): the roots and the patterns
+  they came from. In the file, such a plan holds its exclusions inside `planOnly`
+  and has no top-level `planExcludedRefs`, so that a binary from before it refuses
+  the file. A plan without it is written byte for byte as before.
 - **There is no `prelim` any more.** `Extension`'s `prelim` merged into `check
   :: IO CheckResult` (see `CLAUDE.md`'s "`check`, not `prelim`"). `forceSkip`
   replaces `check` with `pure Skipped`, and `Skipped` exists for this purpose

@@ -91,8 +91,8 @@ builder's nodes and one excluding them, and run each under its own identity:
 ```sh
 my-salmon config ... > directive.json
 
-# everything the unprivileged builder owns
-my-salmon query plan --select '/**/cabal-build/**' --select '/**/git-repo/**' \
+# what the unprivileged builder owns, and nothing else
+my-salmon query plan --only '/**/cabal-build/**' --only '/**/git-repo/**' \
   < directive.json > builder.plan
 # everything else
 my-salmon query plan --exclude '/**/cabal-build/**' --exclude '/**/git-repo/**' \
@@ -102,20 +102,26 @@ sudo -u builder my-salmon run up --plan builder.plan < directive.json
 sudo             my-salmon run up --plan root.plan    < directive.json
 ```
 
-(`my-salmon query tree` shows the declared paths the globs are matched
-against.) A plan carries the digest of the directive it was computed from,
+(`my-salmon query show` prints the declared paths the globs are matched
+against; `--select` and `--exclude` there mark what a pattern matches.) A plan carries the digest of the directive it was computed from,
 so both passes are pinned to the same `directive.json`: a plan computed
 against one graph cannot be silently applied to another. Run the pass whose
 nodes are depended upon first.
 
-**Limitations.** Both are silent, which is why this is a stopgap and not a
-feature:
+A plan made with `--only` runs the nodes it names and no other, not even one
+they stand on: `/a/b` is `b` alone, `/a/b/**` is `b` and all it stands on. What
+they stand on outside the plan is asked its own `check`, as this user, and
+standard error says what is not in place; add an `--exclude` to have a node not
+even asked. A pattern that matches nothing is an error.
 
-- **The cut must be topological, and nothing checks it.** Each invocation
+**Limitations.** This is a stopgap and not a feature:
+
+- **The cut must be topological, and nothing enforces it.** Each invocation
   walks only its own subset, with correct ordering inside it. If a root node
   must run *between* two builder nodes, no ordering of the two passes
-  expresses that, and salmon will not tell you; check by hand that no node in
-  the first pass depends on a node in the second.
+  expresses that. The `--only` pass says when a node it stands on is not in
+  place; the `--exclude` pass says nothing. Check by hand that no node in the
+  first pass depends on a node in the second.
 - **Addressing is by path glob.** A recipe refactor that renames a shorthand
   silently changes which nodes land in which privilege domain, and a
   mis-partitioned privilege is a bad failure mode. Re-run `query plan` and

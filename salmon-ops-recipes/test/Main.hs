@@ -167,6 +167,7 @@ import qualified Test.TreeLockSpec as TreeLockSpec
 import qualified Test.QemuShutdownSpec as QemuShutdownSpec
 import qualified Test.QemuSmokeSpec as QemuSmokeSpec
 import qualified Test.CertClockVmSpec as CertClockVmSpec
+import qualified Test.PlanOnlySpec as PlanOnlySpec
 import qualified Test.QuerySpec as QuerySpec
 import qualified Test.ReadinessSpec as ReadinessSpec
 import qualified Test.RemoteOutputSpec as RemoteOutputSpec
@@ -539,6 +540,7 @@ main = JWTSigningSpec.unlessSigningChild . AccountOrderingSpec.unlessAccountChil
             , TreeLockSpec.tests
             , QemuSmokeSpec.harnessTests
             , QemuShutdownSpec.tests
+            , PlanOnlySpec.tests
             , QuerySpec.tests
             , ReadinessSpec.tests
             , ReportJsonSpec.tests

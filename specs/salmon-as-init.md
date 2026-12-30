@@ -110,7 +110,7 @@ graph, as a first-class value, and salmon already has:
   case that a naive walk gets wrong.
 - **`run tree` / `run dag`** — you can print and review the boot order, as a
   tree or as Graphviz, *from your laptop*, before booting anything.
-- **`query plan --select/--exclude`** — boot a subset. "Boot everything except
+- **`query plan --only/--exclude`** — boot a subset. "Boot everything except
   the database" becomes a plan file, not a rescue-shell adventure.
 - **`Serve`'s `World`** — a per-node `Direction` + `Convergence` state machine
   across a set of active seeds, with retry of `Errored`/`Blocked` nodes on the

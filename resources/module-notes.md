@@ -6827,6 +6827,31 @@ monoidal no-op used so dependency-free ops still typecheck uniformly.
   exponential in stacked diamonds (about 7s for a 61-node chain, which is why `ServeHttpSpec`'s
   diamond chain stops at 49 nodes and `QuerySpec`'s 181-node one has no loop around it); it is per
   node now (see `Op/Dag.hs`), and those two tests were left at their sizes.
+- **`Actions/PlanRun.hs`**: what `run up --plan` makes of a `Query.Plan`, and `query plan --only` (features `73872cd7`,
+  `91f5d0a2`). Why a plan may skip what a selected node stands on is argued in `specs/advance-querying.md`, "Why `--only` is
+  allowed to skip a real dependency"; read it before changing any of this.
+  - **The selection is the matched nodes, never their dependencies** (`/a/b/**` asks for those). The graph is not cut: outside
+    nodes are walked and skipped, so order and containment go through them.
+  - **`leftAlone` is taken from the graph at hand** (all its nodes but the roots), not stored: a node the plan has never heard of
+    is left alone. It is what the rewrites get as `phaseIgnored`. `choose` then works on the rewritten graph and refuses (the pass
+    fails, nothing runs) when a root is not declared any more, also under `--force-stale-plan`, or when a rewrite made one node of
+    roots and others, which is a rewrite that does not heed `phaseIgnored`. A computed node that stands for no declared one
+    (none is made by a rewrite in this repository) is skipped.
+  - **An outside node that a chosen one stands on, directly or not, is asked its `check` at its turn** (`lookingAtOutside`), and
+    standard error says `Failure` and `Unknown`; the ones with no check are counted. It never applies and never judges. An excluded
+    node is not asked: that is how to silence a check that is slow or that this user may not run.
+  - **The gate of the chosen nodes comes before the maintenance windows**, or a window would speak of nodes that would not run.
+    For a plan of exclusions the order is as it was (windows first).
+  - **An older binary must refuse the file.** It ignores keys it does not know, so a plan with roots has no `planExcludedRefs`,
+    which it requires. Whoever reads a plan elsewhere (`run down --plan`, feature `ddfc3d35`) must look at `planOnly` first:
+    `planExcludedRefs` alone is not what such a plan leaves out.
+  - **`query plan` never read `--select`**, and `resources/salmon-ops-patterns.md` showed a builder's plan made with it, which
+    excluded nothing: the builder's pass would have run the whole graph. The guide uses `--only` now, and `query plan --select`
+    says on standard error that it is not read (the plan is the one it always wrote).
+  - **Run:** `Test.PlanOnlySpec`: QuickCheck properties over `Test.GraphFixture` graphs with the functions the command line uses and
+    the real `upDag`, the file against a frozen copy of the old type and its instances, and `salmon-ops-plan-fixture`, a real binary
+    (`fixtures/PlanFixture.hs`, a graph written in the directive: windows, phases, batches, a guard, failures). **Not run:** `--only`
+    on a real recipe or machine, and together with `--ask`.
 - **`Actions/Serve.hs`** is the long-running counterpart to the one-shot `upTree`: it keeps a
   `World` — a `worldLedger` of who's asked for what, a `worldMagma` of one representative per
   `Ref` (what each node *is*), a `NodeState` per node (a `Direction` it's wanted in plus whether

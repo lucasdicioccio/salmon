@@ -759,7 +759,7 @@ queryBenches =
             dag <- UpDown.expandDag silent (pure . runIdentity) root
             let computed = Rewrite.rewrite [] (Rewrite.wholeGraph dag) dag
                 (_, excluded) = Query.resolveRewrittenSelectors cograph computed [] ["**/n1/**"]
-                plan = Query.Plan "digest" (Set.toList excluded) ["**/n1/**"] Nothing
+                plan = Query.Plan "digest" (Set.toList excluded) ["**/n1/**"] Nothing Nothing
             evaluate (weighBytes (encode plan))
     , overDag "query" "run tree (dagLines)" $ \dag ->
         pure (evaluate (weighTexts (Help.dagLines dag)))
