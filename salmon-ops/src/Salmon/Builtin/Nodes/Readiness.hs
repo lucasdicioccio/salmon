@@ -76,6 +76,9 @@ whose answer "yes" means the service does its job.
 data Probe
     = -- | a TCP connection to this host and port is accepted (a published port)
       ProbeTcp Text Int
+    | -- | a connection to this Unix socket is accepted. That the file is there
+      -- says less: it outlives a daemon that was killed.
+      ProbeUnix FilePath
     | -- | this command exits 0. It is run on the /host/; one asking inside
       -- the container is @ProbeCommand "podman" ["exec", NAME, ...]@
       -- (see 'podmanExec')
@@ -84,6 +87,7 @@ data Probe
 
 describeProbe :: Probe -> Text
 describeProbe (ProbeTcp host port) = "tcp " <> host <> ":" <> Text.pack (show port) <> " accepts"
+describeProbe (ProbeUnix path) = Text.pack path <> " accepts"
 describeProbe (ProbeCommand cmd args) = "`" <> Text.unwords (Text.pack cmd : args) <> "` exits 0"
 
 {- | One attempt, cut at five seconds; anything thrown is "no".
@@ -103,6 +107,9 @@ runProbe probe = do
         ProbeCommand cmd args -> do
             (code, _out, _err) <- readCreateProcessWithExitCode (proc cmd (map Text.unpack args)) ""
             pure (code == ExitSuccess)
+        ProbeUnix path ->
+            bracket (Net.socket Net.AF_UNIX Net.Stream Net.defaultProtocol) Net.close $ \sock ->
+                True <$ Net.connect sock (Net.SockAddrUnix path)
         ProbeTcp host port -> do
             let hints = Net.defaultHints{Net.addrSocketType = Net.Stream}
             addrs <- Net.getAddrInfo (Just hints) (Just (Text.unpack host)) (Just (show port))

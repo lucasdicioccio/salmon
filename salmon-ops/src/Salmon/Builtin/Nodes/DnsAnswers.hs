@@ -18,6 +18,8 @@ module Salmon.Builtin.Nodes.DnsAnswers (
     -- * Waiting for them
     Published (..),
     published,
+    PublishedLater (..),
+    publishedLater,
     digArguments,
     judge,
     Finding (..),
@@ -134,37 +136,53 @@ that is missing or differs is a 'Failure' naming it, and no answer at all is
 that what stands on this node is not started. @down@ does nothing.
 -}
 published :: Track' (Binary "dig") -> Published -> Op
-published dig p =
+published dig p = asking dig p.published_key p.published_server p.published_within ("the " <> tshow (length p.published_records) <> " declared records") [tshow r.record_kind <> " " <> r.record_name <> " " <> r.record_value | r <- p.published_records] (pure (Right p.published_records))
+
+-- | Records that are known only on the machine, such as the public half of a key made there.
+data PublishedLater = PublishedLater
+    { later_key :: Text
+    , later_server :: Maybe Text
+    , later_what :: [Text]
+    -- ^ in words, for the notes
+    , later_records :: IO (Either Text [DnsRecord])
+    -- ^ asked at @check@ and @up@; 'Left' says why they are not known
+    , later_within :: Int
+    }
+
+-- | 'published' for such records.
+publishedLater :: Track' (Binary "dig") -> PublishedLater -> Op
+publishedLater dig l = asking dig l.later_key l.later_server l.later_within "the declared records" l.later_what l.later_records
+
+asking :: Track' (Binary "dig") -> Text -> Maybe Text -> Int -> Text -> [Text] -> IO (Either Text [DnsRecord]) -> Op
+asking dig key server within what said_ records =
     node `inject` justInstall dig
   where
     node =
         op "dns-published" nodeps $ \actions ->
             actions
-                { help = "DNS answers with the " <> tshow (length p.published_records) <> " declared records"
-                , notes =
-                    ("asks " <> maybe "this machine's resolver" id p.published_server <> ", for up to " <> tshow p.published_within <> " seconds")
-                        : [tshow r.record_kind <> " " <> r.record_name <> " " <> r.record_value | r <- p.published_records]
-                , ref = mkRef "dns-published" p.published_key
-                , check = verdict <$> ask
-                , up = getMonotonicTime >>= wait
+                { help = "DNS answers with " <> what
+                , notes = ("asks " <> maybe "this machine's resolver" id server <> ", for up to " <> tshow within <> " seconds") : said_
+                , ref = mkRef "dns-published" key
+                , check = records >>= either (pure . Failure) (fmap verdict . ask)
+                , up = records >>= either (throwIO . userError . Text.unpack) (\rs -> getMonotonicTime >>= wait rs)
                 }
 
-    wait :: Double -> IO ()
-    wait start = do
-        found <- ask
+    wait :: [DnsRecord] -> Double -> IO ()
+    wait rs start = do
+        found <- ask rs
         now <- getMonotonicTime
         case filter ((/= Present) . snd) found of
             [] -> pure ()
             wrong
-                | now - start >= fromIntegral p.published_within -> throwIO (userError (Text.unpack (said wrong)))
-                | otherwise -> threadDelay 2000000 >> wait start
+                | now - start >= fromIntegral within -> throwIO (userError (Text.unpack (said wrong)))
+                | otherwise -> threadDelay 2000000 >> wait rs start
 
-    ask :: IO [(DnsRecord, Finding)]
-    ask = mapM (\r -> (,) r . judge r <$> digged r) p.published_records
+    ask :: [DnsRecord] -> IO [(DnsRecord, Finding)]
+    ask = mapM (\r -> (,) r . judge r <$> digged r)
 
     digged :: DnsRecord -> IO DigAnswer
     digged r = do
-        res <- try (readCreateProcessWithExitCode (proc "dig" (map Text.unpack (digArguments p.published_server r))) "")
+        res <- try (readCreateProcessWithExitCode (proc "dig" (map Text.unpack (digArguments server r))) "")
         pure $ case res of
             Left (_ :: IOException) -> parseDig ""
             Right (_, out, _) -> parseDig (Text.decodeUtf8With Text.lenientDecode out)
