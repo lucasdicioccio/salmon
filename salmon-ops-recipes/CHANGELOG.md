@@ -4,6 +4,9 @@
 
 * `SreBox.WireGuardMesh`, `SreBox.WireGuardVpn.serverVpn`: under `run serve` an interface that was re-created gets its private key and
   port back. **`run up` no longer runs `wg set` for them when both are in place** (`WireGuard.server`'s new `check`, `salmon-ops`).
+* `SreBox.MailStack` (new): a program with its database and its account on a mail server, from one declaration. The passwords are made
+  there and reach the program in a file of variables that root alone can read; a changed one restarts it.
+  `SreBox.MailServer.mailServerWith` and `SreBox.Recipes.recipesAfter` (new) are what it needed; nothing else renders differently.
 * `SreBox.MailServer` (new): a mail server of one's own for sending. Programs log in over TLS, each with an account: a password made on
   the machine, the addresses it may write from, a limit an hour. Own DKIM keys. Direct delivery, or through a mail company.
   Tried in a closed test network only: no message was ever delivered to a real mailbox.

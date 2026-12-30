@@ -51,6 +51,7 @@ module SreBox.Recipes (
     -- * The nodes
     recipes,
     recipesUnder,
+    recipesAfter,
     stateRoot,
     claimedFile,
     Report (..),
@@ -104,7 +105,7 @@ import qualified Salmon.Builtin.Nodes.Nginx.Edge as Edge
 import qualified Salmon.Builtin.Nodes.Podman as Podman
 import qualified Salmon.Builtin.Nodes.Podman.Quadlet as Quadlet
 import qualified Salmon.Builtin.Nodes.Systemd as Systemd
-import Salmon.Op.OpGraph (OpGraph (..))
+import Salmon.Op.OpGraph (OpGraph (..), inject)
 import Salmon.Op.Ref (mkRef)
 import Salmon.Op.Track (Track (..))
 import Salmon.Reporter
@@ -578,7 +579,13 @@ recipes = recipesUnder stateRoot
 
 -- | 'recipes', with another directory than 'stateRoot'.
 recipesUnder :: FilePath -> Reporter Report -> Recipes -> Op
-recipesUnder root r rs
+recipesUnder = recipesAfter []
+
+{- | 'recipesUnder', for a recipe that brings a service or a container with what
+it stands on: each starts after these nodes, which may write its 'service_env_file'.
+-}
+recipesAfter :: [Op] -> FilePath -> Reporter Report -> Recipes -> Op
+recipesAfter first root r rs
     | why@(_ : _) <- problems rs =
         op "recipes-refused" nodeps $ \actions ->
             actions
@@ -624,10 +631,10 @@ recipesUnder root r rs
             (containerQuadlet rs c)
 
     before kind name more =
-        op "recipe-ready" (deps (asRoot : forgotten name : files <> more)) $ \actions ->
+        op "recipe-ready" (deps (asRoot : forgotten name : files <> first <> more)) $ \actions ->
             actions{help = "all that the " <> kind <> " " <> name <> " starts from", ref = mkRef "recipe-ready" (kind :: Text, name)}
 
-    secrets p = [given Secret x | x <- maybeToList p]
+    secrets p = [foldl inject (given Secret x) first | x <- maybeToList p]
     -- one the declaration writes is there by then
     present ps = [given Plain p | p <- nub ps, p `notElem` map file_path rs.recipe_files]
 

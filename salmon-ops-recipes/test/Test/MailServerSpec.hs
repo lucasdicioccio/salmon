@@ -29,6 +29,7 @@ import Test.Tasty.QuickCheck (testProperty)
 import Salmon.Builtin.Extension
 import Salmon.Builtin.Nodes.DirectMail
 import Salmon.Builtin.Nodes.DnsAnswers (DnsRecord (..), parseDig)
+import qualified Salmon.Builtin.Nodes.Filesystem as FS
 import qualified Salmon.Builtin.Nodes.Postfix as Postfix
 import Salmon.Op.Actions (Act (..))
 import qualified Salmon.Op.Dag as Dag
@@ -39,6 +40,7 @@ import SreBox.MailSending.Dns
 import SreBox.MailServer
 import SreBox.MailServer.Accounts
 import SreBox.MailServer.Files
+import qualified SreBox.Recipes as Recipes
 
 import Test.MailSendingSpec (belowOf, digged, fold, rsaDer)
 
@@ -423,6 +425,11 @@ graph =
             let mine = [restart, accounts, main_, mkRef "postfix-listeners" Postfix.masterCf] <> units <> masks <> [file (etcDir <> "/" <> f) | f <- ["dovecot.conf", "rspamd.conf", "gate.lua", "endings", "senders", "signing", "limits.yaml"]] <> [file ("/etc/systemd/system/" <> Text.unpack u) | u <- unitNames]
             forM_ mine $ \r ->
                 assertEqual (show r) (Just True) (any ("leaves the Postfix of anybody else alone" `Text.isInfixOf`) . (.extension.notes) <$> Map.lookup r nodes)
+    , testCase "what SreBox.MailStack is made of renders what it did before there was that" $ do
+        let script = Recipes.Service "shop" ["/opt/shop", "%h $HOME"] Nothing Nothing (Map.fromList [("A", "b")]) (Just "/etc/shop.env") ["/etc/shop.conf"]
+            wiki = Recipes.Container "wiki" "docker.io/library/nginx:1.29" [] [Recipes.Port 8080 80 False] Map.empty (Just "/etc/wiki.env") [] Nothing []
+            shown o = FS.hashBytes . Text.encodeUtf8 . Text.unlines $ [tshow (r, n.extension.help, n.extension.notes) | (r, n) <- Map.toList (Dag.dagNodes (fold o))] <> map tshow (Set.toList (Dag.dagEdges (fold o)))
+        assertEqual "" ["L9flLed-aapL", "4kdWovNMKjD9", "LKM_5SHtTzMN"] (map shown [mailServerOp silent server, mailServerOp silent through, Recipes.recipes silent (Recipes.Recipes [] [script] [wiki] Nothing)])
     , testCase "an invalid declaration is one node that says why" $ do
         let nodes = Map.elems (Dag.dagNodes (fold (mailServerOp silent server{server_selectors = []})))
         assertEqual "" [["selectors is empty: nothing could sign"]] (map (.extension.notes) nodes)

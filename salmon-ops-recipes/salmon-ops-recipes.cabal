@@ -34,6 +34,7 @@ library
                    , SreBox.MailServer.Accounts
                    , SreBox.MailServer.Files
                    , SreBox.MailServer.Types
+                   , SreBox.MailStack
                    , SreBox.MicroDNSZone
                    , SreBox.PostgresInit
                    , SreBox.Postgrest
@@ -318,6 +319,7 @@ test-suite salmon-ops-recipes-test
                     , Test.DnsFanoutSpec
                     , Test.MailSendingSpec
                     , Test.MailServerSpec
+                    , Test.MailStackSpec
                     , Test.MicroDNSZoneSpec
                     , Test.ThrowawayVmsSpec
                     , Test.WireGuardMeshVmsSpec
