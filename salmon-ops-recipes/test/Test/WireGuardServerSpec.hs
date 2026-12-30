@@ -159,11 +159,12 @@ properties =
                                 _ -> v === Unknown
     , testProperty "whatever wg prints, no verdict quotes it: neither the key nor anything around it" $
         forAll genKey $ \key ->
-            forAll ((,,,,) <$> code <*> code <*> genOutput key <*> genOutput key <*> genOutput key) $ \(c1, c2, out1, out2, err) ->
+            forAll ((,,,,) <$> code <*> code <*> oneof [pure "51820", genOutput key] <*> oneof [pure keyA, genOutput key] <*> genOutput key) $ \(c1, c2, out1, out2, err) ->
+                -- the key as the file's public one: a wg pubkey that repeated its input
                 forAll (elements [Nothing, Just key]) $ \file ->
                     let v = WG.serverVerdict 51820 (WG.wgAnswer WG.parseListenPort c1 out1 err) (WG.wgAnswer WG.parsePublicKey c2 out2 err) file
                      in conjoin
-                            [ counterexample (show v) (not (Text.unpack key `isInfixOf` show v))
+                            [ counterexample (show v) (not (Text.unpack (Text.take 43 key) `isInfixOf` show v))
                             , counterexample (show v) (fixedText v)
                             ]
     , testProperty "a port and a key are read back from what wg prints" $
