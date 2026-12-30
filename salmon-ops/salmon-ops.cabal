@@ -134,6 +134,7 @@ library
                    , Salmon.Builtin.Nodes.User.Identity
                    , Salmon.Builtin.Nodes.Keys
                    , Salmon.Builtin.Nodes.Deferred
+                   , Salmon.Builtin.Nodes.DirectMail
                    , Salmon.Builtin.Nodes.DnsAnswers
                    , Salmon.Builtin.Nodes.Arm64Emulation
                    , Salmon.Builtin.Nodes.Bootstrap

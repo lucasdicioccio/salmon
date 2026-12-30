@@ -21,6 +21,11 @@ module Salmon.Builtin.Nodes.Postfix (
     settings,
     mainCf,
 
+    -- * Listening elsewhere than on port 25
+    listeners,
+    withListeners,
+    masterCf,
+
     -- * The login at a relay
     loginTable,
     loginLine,
@@ -105,6 +110,55 @@ onlyFor owner ext =
 -- | @main.cf@.
 settings :: Settings -> Op
 settings s = amendNode (onlyFor s.settings_owner) (FS.filecontentsInSharedDir (FS.FileContents mainCf (renderSettings s)))
+
+{- | @master.cf@ with these services in place of the one on port 25, the rest
+as the distribution has it ('withListeners'). A @master.cf@ that is neither the
+distribution's nor this owner's is refused. @down@ puts the distribution's
+back, so that a declaration without this node finds what it expects.
+-}
+listeners :: Text -> [Text] -> Op
+listeners owner services =
+    amendNode (onlyFor owner) $
+        op "postfix-listeners" nodeps $ \actions ->
+            actions
+                { help = "the ports Postfix listens on, and no port 25"
+                , notes = Text.pack masterCf : services
+                , ref = mkRef "postfix-listeners" masterCf
+                , check =
+                    look >>= \(dist, now) -> pure $ case wanted dist now of
+                        Left why -> Failure why
+                        Right w
+                            | now == Just w -> Success
+                            | otherwise -> Failure (Text.pack masterCf <> " is not as declared")
+                , up = look >>= \(dist, now) -> either refuse (ByteString.writeFile masterCf . Text.encodeUtf8) (wanted dist now)
+                , down =
+                    look >>= \(dist, now) -> case dist of
+                        _ | (now >>= ownerOf) /= Just owner -> pure ()
+                        Just d -> ByteString.writeFile masterCf (Text.encodeUtf8 d)
+                        Nothing -> refuse (Text.pack masterDist <> " is not there: " <> Text.pack masterCf <> " cannot be put back")
+                }
+  where
+    look = (,) <$> readText masterDist <*> readText masterCf
+    readText path = either (\(_ :: IOException) -> Nothing) (Just . Text.decodeUtf8With Text.lenientDecode) <$> try (ByteString.readFile path)
+    wanted dist now = case (dist, now) of
+        (Nothing, _) -> Left (Text.pack masterDist <> " cannot be read: is this Debian's Postfix?")
+        (Just d, Just n) | n /= d, ownerOf n /= Just owner -> Left (Text.pack masterCf <> " was changed by somebody else, and would be lost: if nothing uses it, copy " <> Text.pack masterDist <> " over it")
+        (Just d, _) -> withListeners owner services d
+
+masterCf, masterDist :: FilePath
+masterCf = "/etc/postfix/master.cf"
+masterDist = "/usr/share/postfix/master.cf.dist"
+
+{- | The distribution's @master.cf@ with these lines where port 25 was. Refused
+when it has another port, or none: what is not known here would stay open.
+-}
+withListeners :: Text -> [Text] -> Text -> Either Text Text
+withListeners owner services dist = case break inet (Text.lines dist) of
+    (before, l : after)
+        | take 1 (Text.words l) == ["smtp"], not (any inet after) -> Right (Text.unlines ((ownerMark <> owner) : before <> services <> dropWhile (Text.isPrefixOf " ") after))
+    _ -> Left "the distribution's master.cf does not listen on port 25 alone, as was expected"
+  where
+    inet l = not ("#" `Text.isPrefixOf` l) && take 1 (drop 1 (Text.words l)) == ["inet"]
 
 -- | The 'reservation' for this machine as it is now.
 standing :: Text -> IO (Either Text Standing)

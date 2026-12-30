@@ -19,6 +19,11 @@
   port and a changed key file are noticed, and under `run serve` repaired; before, such an interface stayed without a key until the
   next `run up`. Declarations render what they did. `up` now refuses a key file that is there and holds no key: `wg` quoted a malformed
   one in its error message, and took the key away from the interface for an empty one. New: `checkServerVia`, `serverVerdict`.
+* `Nodes.Readiness.ProbeUnix` (new): a connection to a Unix socket is accepted.
+* `Nodes.Postfix.listeners` (new): the ports Postfix listens on, in place of port 25; a `master.cf` changed by somebody else is
+  refused, and `down` puts the distribution's back.
+* `Nodes.DirectMail` (new): whether a machine can give mail to receivers itself: its reverse name, its address, port 25 outwards.
+* `Nodes.DnsAnswers.publishedLater` (new): `published` for records that are known only on the machine.
 * `Nodes.Postfix` (new): Postfix from the distribution with settings that name their owner; a `main.cf` of anybody else, or another
   mail server, is refused. A login at a relay, from a file, in no report. `down` keeps the queue.
 * `Nodes.DnsAnswers` (new): asks DNS for declared TXT and CNAME records, waits for them, and names those that are missing or differ.
