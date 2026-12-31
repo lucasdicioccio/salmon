@@ -13,6 +13,7 @@ machine its address and secrets. Unprivileged: rootless podman, no sudo.
 > $t config machine --disk one.img --address 10.0.2.15/24 --gateway 10.0.2.2 --secret token=./token | $t run up
 > $t config general --out DIR --supervisor salmon-machine | $t run up     # no program in it: what it runs is declared
 > $t config publish --registry DIR --label web --key FILE --program p.json | $t run up
+> $t config plain --out DIR --name hello --conf init.conf --program /sbin/hello=./hello | $t run up   # PID 1 and a program, no limits
 > $t config programs --out DIR | $t run up                    # only the static programs, salmon-init among them
 
 The guide is @resources\/minimal-image.md@.
@@ -50,7 +51,7 @@ import Salmon.Op.Configure (Configure (..))
 import Salmon.Op.Ref (mkRef)
 import Salmon.Op.Track (Track (..))
 import Salmon.Reporter (reportPrint)
-import SreBox.MinimalImage (Build (..), Declaration, Flavour (Serving), Following (..), ImageFile (..), Machine (..), Supervisor (RunBySalmon), decl_files, generalImage, image, imageWith, machineDisk, machineProblems, problems, programs, standIn)
+import SreBox.MinimalImage (Build (..), Declaration, Flavour (Serving), Following (..), ImageFile (..), Machine (..), PlainImage (..), Supervisor (RunBySalmon), decl_files, generalImage, image, imageWith, machineDisk, machineProblems, plainImage, plainProblems, problems, programs, standIn)
 import SreBox.SmallMachine.Publish (Publication, Source (..), SourceFile (..), publication, publish)
 import SreBox.SmallMachine.Store (formatStore, openStore)
 
@@ -69,6 +70,15 @@ data Seed
         , seedOut :: FilePath
         , seedDeclaration :: Maybe FilePath
         , seedSupervisor :: Maybe FilePath
+        }
+    | -- | PID 1, its configuration and programs, with no supervisor of ours
+      SeedPlain
+        { seedSource :: Maybe FilePath
+        , seedOut :: FilePath
+        , seedName :: Text
+        , seedConf :: FilePath
+        , seedProgramFiles :: [Text]
+        , seedDataFiles :: [Text]
         }
     | SeedPrograms
         { seedSource :: Maybe FilePath
@@ -114,6 +124,7 @@ instance ParseRecord Seed where
         combo =
             subparser $
                 command "image" (info (img <**> helper) (progDesc "the image of a job: image.raw and manifest.json under OUT/images/NAME"))
+                    <> command "plain" (info (plain <**> helper) (progDesc "an image of salmon-init, a configuration for it and programs, and nothing else: they run as root, without limits; under OUT/images/NAME-plain"))
                     <> command "machine" (info (machine <**> helper) (progDesc "the disk that gives one machine its address and its secrets"))
                     <> command "programs" (info (progs <**> helper) (progDesc "only the static programs of an image: OUT/programs/salmon-init and the others"))
                     <> command "general" (info (general <**> helper) (progDesc "the image of a machine that runs what a signed declaration names: OUT/general/image.raw"))
@@ -125,6 +136,14 @@ instance ParseRecord Seed where
                 <*> out
                 <*> optional (strOption (long "declaration" <> metavar "FILE" <> Opt.help "the image's declaration, as JSON (default: the stand-in job)"))
                 <*> optional (strOption (long "supervisor" <> metavar "FILE" <> Opt.help "a machine that salmon runs: a static salmon-machine (default: the small supervisor)"))
+        plain =
+            SeedPlain
+                <$> source
+                <*> out
+                <*> strOption (long "name" <> metavar "NAME" <> Opt.help "what the image is called")
+                <*> strOption (long "conf" <> metavar "FILE" <> Opt.help "its /etc/salmon-init.conf; [slot.supervisor] names what is started")
+                <*> some (strOption (long "program" <> metavar "PATH=FILE" <> Opt.help "a static program, and where it is in the image (repeatable)"))
+                <*> many (strOption (long "file" <> metavar "PATH=FILE" <> Opt.help "another file, and where it is in the image (repeatable); no secret"))
         progs = SeedPrograms <$> source <*> out
         source = optional (strOption (long "source" <> metavar "DIR" <> Opt.help "the repository checkout (default: the current directory)"))
         out = strOption (long "out" <> metavar "DIR" <> Opt.help "where everything is built")
@@ -162,6 +181,7 @@ data Spec
     = Image Build Declaration
     | -- | the same, run by salmon ('RunBySalmon'), from this program
       ImageRunBySalmon Build Declaration FilePath
+    | Plain Build PlainImage
     | MachineDisk FilePath Machine
     | Programs Build
     | General Build FilePath
@@ -181,6 +201,13 @@ configure = Configure $ \seed -> case seed of
         let d' = d{decl_files = files}
         refuse (problems d')
         maybe (pure (Image b d')) (fmap (ImageRunBySalmon b d') . makeAbsolute) supervisor
+    SeedPlain source out name conf programFiles dataFiles -> do
+        b <- checkout source out
+        text <- Text.readFile conf
+        files <- (<>) <$> mapM (placed True) programFiles <*> mapM (placed False) dataFiles
+        let x = PlainImage name text files
+        refuse (plainProblems x)
+        pure (Plain b x)
     SeedPrograms source out -> Programs <$> checkout source out
     SeedMachine disk address gateway secrets nameservers following -> do
         named <- mapM secret secrets
@@ -214,6 +241,9 @@ configure = Configure $ \seed -> case seed of
             either fail pure (eitherDecodeStrict (Text.encodeUtf8 (Signature.publicKeyText public)))
         pure (Following (fseedRegistry f) (fseedLabel f) keys (fseedSink f) (fseedName f) (fseedEvery f) (fseedSpaceMb f * 1024 * 1024))
     refuse ps = unless (null ps) $ fail (Text.unpack (Text.intercalate "; " ps))
+    placed executable t = case Text.breakOn "=" t of
+        (p, f) | Text.length f > 1 -> (\from -> ImageFile (Text.unpack p) from (Text.pack from) executable) <$> makeAbsolute (Text.unpack (Text.drop 1 f))
+        _ -> fail "--program and --file take PATH=FILE"
     secret t = case Text.breakOn "=" t of
         (n, p) | Text.length p > 1 -> (,) n <$> makeAbsolute (Text.unpack (Text.drop 1 p))
         _ -> fail "--secret takes NAME=FILE"
@@ -222,6 +252,7 @@ program :: Track' Spec
 program = packagesKeptTrack $ Track $ \spec -> case spec of
     Image b d -> image reportPrint Debian.podman Serving b d
     ImageRunBySalmon b d f -> imageWith (RunBySalmon f) reportPrint Debian.podman Serving b d
+    Plain b x -> plainImage reportPrint Debian.podman b x
     MachineDisk path m -> machineDisk path m
     Programs b -> programs reportPrint Debian.podman b
     General b f -> generalImage f reportPrint Debian.podman Serving b

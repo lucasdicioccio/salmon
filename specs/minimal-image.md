@@ -127,6 +127,14 @@ is not recognised.
 start the new image beside the old, move the traffic, stop the old one. Nothing is patched in place and
 nothing in the image looks for updates, so somebody has to watch the kernel's releases.
 
+## PID 1 and a program, without the rest
+
+`salmon-minimal-image config plain` makes a disk of the kernel, `salmon-init`, an `/etc/salmon-init.conf` and programs. It is a first step
+of [an example](../resources/init-cpp-service.md) and protects nothing: the program is root, sets the network up itself, and has no limit, no packet
+rule and no filter. What is left of the above: the root that cannot be written, no other program, the kernel's own options, the list of
+files read back from the disk. Refused at build: a configuration that starts nothing or names a program that is not there, and files
+where PID 1 mounts. The image goes to `images/NAME-plain`.
+
 ## What a real program must fulfil
 
 - **Static, or it brings its libraries**: declare each file, the loader at the path the program names

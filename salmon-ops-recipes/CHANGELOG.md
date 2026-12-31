@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+* `SreBox.MinimalImage.plainImage` (new): an image of `salmon-init`, a configuration for it and programs, which nothing limits.
+  The other images are made of the same files as before. `DiskParts` and `diskOf`, what all of them are made with, are exported.
 * `SreBox.WireGuardMesh`, `SreBox.WireGuardVpn.serverVpn`: under `run serve` an interface that was re-created gets its private key and
   port back. **`run up` no longer runs `wg set` for them when both are in place** (`WireGuard.server`'s new `check`, `salmon-ops`).
 * `SreBox.MailStack` (new): a program with its database and its account on a mail server, from one declaration. The passwords are made

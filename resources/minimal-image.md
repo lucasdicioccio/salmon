@@ -5,6 +5,8 @@ and one static program: no distribution, no shell, no ssh, no login. What it pro
 stays exposed and what a program must fulfil are in
 [`specs/minimal-image.md`](../specs/minimal-image.md).
 
+To begin with a small C++ service of one's own, and see the steps up to this: [`init-cpp-service.md`](init-cpp-service.md).
+
 ## Build an image
 
 Rootless podman and the network are needed, no root. The first build takes some minutes (it compiles

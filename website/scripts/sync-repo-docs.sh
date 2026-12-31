@@ -43,6 +43,7 @@ guide_place() {
     salmon-ops-patterns) echo "Articles 150" ;;
     howto-ops) echo "How-tos 210" ;;
     tunnel-first-try) echo "How-tos 230" ;;
+    init-cpp-service) echo "How-tos 235" ;;
     gcp-toy-validation) echo "How-tos 240" ;;
     gcp-real-tests) echo "How-tos 245" ;;
     scaleway) echo "How-tos 250" ;;

@@ -1502,6 +1502,41 @@ Design, threats and what a program must fulfil: `specs/minimal-image.md`. Guide:
   not tried. No outside person has looked at any of it.
 - No real program runs in it yet.
 
+## `examples/salmon-init-cpp`, `MinimalImage.plainImage`: a small C++ service booted in three ways (feature `5069f1c9`)
+
+Guide: `resources/init-cpp-service.md`. An example to copy, so what it says is what the tests run.
+
+**Load-bearing**
+
+- **The guide's blocks are the test.** `Test.InitCppVmSpec` runs every `sh` block of it but those with `cabal build` or `curl`, in order, in one shell,
+  with `t`, `m` and `salmon` set as the skipped blocks set them; a block that begins with `./start.sh` is a start, and there are three. The graph shown
+  there must be what `run tree` prints, byte for byte: a changed `help` or `ref` of a network node changes the guide.
+- **`start.sh` is `startArgs`**, compared with a stand-in for qemu (`Test.InitCppSpec`).
+- **`supervisorCommand` reads PID 1's configuration a second time**, in Haskell. A change of `config.rs` (quoting, another section) belongs there too.
+- **`plainImage` refuses what PID 1 would boot with and then run nothing**; it adds no protection and says so.
+- **The hand** (`test/fixtures/hand.cpp`) is in the tests' images only, as `/sbin/agetty`: root on the console, which kills by name and deletes the
+  address. So service, salmon and limits are the served ones, and nothing had to be weakened to test the recoveries.
+- **The serial console doubles a letter now and then** when several write to it ("SIGTERM, endinng" once in four runs): a wait for a line should not need
+  all of it.
+- **`diskOf` and `DiskParts` are exported** for that image. `pinnedRendering` holds what the images from before render.
+- **`salmon-machine config program --file`** takes a whole declaration too (`Declared`): one with a `decl_spec` is one.
+
+**Run (2026-12-31, in the containers and throwaway virtual machines of `scripts/remote-build.sh`, qemu with nested KVM):**
+
+- Layer 0 and 1: `Test.InitCppSpec` (16 cases, 3 of them QuickCheck, and two more that ask the compiled service with 100 random inputs each),
+  a case of `Test.MinimalImageAppSpec`. With the protections taken out (13: the program that is not there, the places PID 1 mounts, comments in the
+  configuration, its text in the notes, the directory of its own, the service's edge to the network, the whole declaration, the read-only image of `start.sh`,
+  and in `hello.cpp` the SIGTERM handler, room for new clients, the wait for a whole request, the look at a broken one, the look at a number) 15 of the 16 failed.
+- Layer 3: `Test.InitCppVmSpec` (10 cases, `--vm --qemu-tests --init-tests machine`, about 12 minutes); times and sizes are in the guide. Without the restart of
+  PID 1, of the small supervisor and of salmon, and without the look at the address, the case of each failed. **The order of the console's lines
+  did not notice that the service no longer stood on the network** (the network takes no time); the machine without a card was added for that.
+
+**Not run, or shown by less:**
+
+- The guide's blocks with `cabal`, and any distribution but Debian 13. The names of Fedora's packages were not checked.
+- `find`, `kill` and `unaddress` are root's in the machine; nobody tried to get there from the service (`Test.SmallMachineVmSpec` does, with another program).
+- A service that is not `hello.cpp`; another libc; two services.
+
 ## `Nodes/NetInterface.hs`, `Builtin/Netlink.hs`, `SreBox.SmallMachine`, `salmon-machine`: an interface, and a machine that salmon runs (feature `46209409`)
 
 Design, what is refused and what is missing: `specs/minimal-image.md`, "A machine that salmon runs". Guide:

@@ -16,7 +16,7 @@ import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
 import MinimalImage
 import Salmon.Op.Configure (Configure (..))
 import qualified Salmon.Actions.Follow.Signature as Signature
-import SreBox.MinimalImage (Build (..), Declaration (..), Machine (..), file_from, problems, programsDir, standIn)
+import SreBox.MinimalImage (Build (..), Declaration (..), ImageFile (..), Machine (..), PlainImage (..), problems, programsDir, standIn)
 import SreBox.SmallMachine.Publish (Publication (..), Source (..), SourceFile (..))
 
 tests :: TestTree
@@ -26,6 +26,7 @@ tests =
         [ testCase "the stand-in's directive survives JSON, with absolute paths" standInDirective
         , testCase "a machine's directive names the secret's file and has no byte of it" machineDirective
         , testCase "the directive of a machine that salmon runs names the program, and survives JSON" salmonDirective
+        , testCase "the directive of PID 1 and a program has the configuration's text, and absolute paths" plainDirective
         , testCase "the programs' directive survives JSON, with absolute paths" programsDirective
         , testCase "a general machine's image, store, disk and publication survive JSON; no private key is in any" generalDirectives
         , testCase "a wrong declaration, address or checkout is refused before there is a directive" refused
@@ -48,6 +49,23 @@ salmonDirective = do
     case spec of
         ImageRunBySalmon _ _ f -> assertBool "absolute" (take 1 f == "/")
         _ -> assertFailure "not run by salmon"
+
+plainDirective :: IO ()
+plainDirective = withSystemTempDirectory "minimal" $ \dir -> do
+    let conf = "[slot.supervisor]\ncommand = /sbin/hello 8080\n"
+        seed ps = SeedPlain (Just "..") "out" "hello" (dir </> "conf") ps ["/etc/motd=motd"]
+    writeFile (dir </> "conf") conf
+    spec <- gen configure (seed ["/sbin/hello=hello"])
+    assertEqual "JSON" (Just spec) (Aeson.decode (Aeson.encode spec))
+    case spec of
+        Plain _ x -> do
+            assertEqual "the text" (Text.pack conf) x.plain_conf
+            assertEqual "the files" [("/sbin/hello", True), ("/etc/motd", False)] [(f.file_path, f.file_executable) | f <- x.plain_files]
+            assertBool "absolute" (all ((== "/") . take 1 . file_from) x.plain_files)
+        _ -> assertFailure "not PID 1 and a program"
+    mapM_
+        (\ps -> (try (gen configure (seed ps)) :: IO (Either IOException Spec)) >>= either (const (pure ())) (assertFailure . show))
+        [["/sbin/other=hello"], ["/sbin/hello"], ["/sbin/hello="], []]
 
 -- | Names one node, the programs' build: no kernel, no disk.
 programsDirective :: IO ()

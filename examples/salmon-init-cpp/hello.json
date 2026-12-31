@@ -1,0 +1,9 @@
+{ "decl_files": [
+    { "file_path": "/job/hello", "file_from": "./hello", "file_origin": "hello.cpp, built with g++ -static", "file_executable": true } ],
+  "decl_spec": {
+    "salmon-minimal": 1, "name": "hello",
+    "job": { "argv": ["/job/hello", "8080"], "env": {}, "uid": 10000, "gid": 10000, "port": 8080,
+             "memory_bytes": 33554432, "scratch_bytes": 1048576, "processes": 8, "cpu_percent": null,
+             "health": { "path": "/health", "every_ms": 1000, "failures": 3 } },
+    "outgoing": [],
+    "status": { "every_ms": 60000, "sink": null } } }
