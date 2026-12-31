@@ -4,13 +4,14 @@
 #
 # usage: bench/compare.sh OUTPUT_DIR
 #
-#   PURUSTS="1.2.0=SHA256 1.3.1=SHA256"      the releases to use, side by side
-#                        (the default: round four's), or a commit of purust,
+#   PURUSTS="1.3.1=SHA256 1.6.1=SHA256"      the releases to use, side by side
+#                        (the default: round five's), or a commit of purust,
 #                        without "=", through its own JavaScript build
 #   RUNS=5  CPUS=4  MEMORY=8g                the published settings
 #   CORE=3               every program is pinned to this one CPU; empty: not pinned
 #   STEPS="build facts start fold mem conflicts dedup tree limits summary"   or some
-#   VERSIONS="1.2.0 1.3.1"   only these of the image's purusts
+#   MIGRATORS="1.6.1"    build the migrator with only these; empty: with all
+#   VERSIONS="1.3.1 1.6.1"   only these of the image's purusts
 #   PROGRAMS="compact"   only these programs, by the names of the tables
 #   LIMIT_RUNS=1         how often each graph of `limits` is run
 #   FOLD=... MEM=... CONFLICTS=... DEDUP=... TREE=...   other graphs and sizes
@@ -25,7 +26,7 @@ here=$(cd "$(dirname "$0")" && pwd); exp=$(dirname "$here"); repo=$(git -C "$her
 mkdir -p "$1"; O=$(cd "$1" && pwd)
 
 ROUND_ONE=0c05a1e4   # the commit of specs/purescript-purust-study.md
-PURUSTS=${PURUSTS:-"1.2.0=53607277894cfb6afd25b62d7ba8c1b40b2807e46b531a32a45e7512b9f27d9c 1.3.1=5fba2ca13571fe0bfd9db3726c654869b4486d9d037a6b5f2771224a405596e5"}
+PURUSTS=${PURUSTS:-"1.3.1=5fba2ca13571fe0bfd9db3726c654869b4486d9d037a6b5f2771224a405596e5 1.6.1=1ea9cab3e10fa153fad78a8de7677496526fea280f0240cb269ae9f2abb3ef35"}
 tag=$(for p in $PURUSTS; do printf %s_ "${p%%=*}"; done); tag=${tag%_}
 IMAGE=${IMAGE:-localhost/salmon-purs-compare:$tag}
 RUNS=${RUNS:-5} CPUS=${CPUS:-4} MEMORY=${MEMORY:-8g} CORE=${CORE-3}
@@ -51,7 +52,7 @@ build() {
   mkdir -p "$ctx/src/mig/src" && cp -r "$exp"/src/Salmon "$exp"/migrator/src/. "$ctx/src/mig/src/"
   cp "$exp"/migrator/{spago.yaml,Cargo.toml} "$ctx/src/mig/"
   cp -r "$ctx/src/mig" "$ctx/src/mig-first" && (cd "$ctx/src/mig-first" && patch -p1 < "$here/migrator-as-first-written.patch")
-  podman build -t "$IMAGE" --target "$TARGET" --build-arg PURUSTS="$PURUSTS" "$ctx"
+  podman build -t "$IMAGE" --target "$TARGET" --build-arg PURUSTS="$PURUSTS" --build-arg MIGRATORS="${MIGRATORS:-}" "$ctx"
 }
 
 measure() { # STEP [RUNS]: one container, the same limits for every program in it

@@ -1,7 +1,8 @@
 # One image with every program the comparison runs: the Haskell reference and,
 # for each purust asked for, round one's port, round one's port as first
 # written, round two's port, and the migrator's graph with and without its
-# workaround. compare.sh makes the build context and passes the arguments.
+# workaround. A program that does not compile is named in /versions/rust and left
+# out. compare.sh makes the build context and passes the arguments.
 # Everything is compiled in here, with no network and no mount; only the steps
 # that fetch have a network.
 #
@@ -31,12 +32,18 @@ RUN set -eu; for v in $(ls /purust); do mkdir -p /b/$v; cp -r /src/. /b/$v/; \
   for r in /b/$v/*; do cd $r; node /pins.mjs /purust/$v/bootstrap-sources.json spago.yaml; spago fetch; done; done
 
 FROM compilers AS purescript
+# Only these versions get the migrator; empty: all. `-auto` is the migrator
+# without --single-threaded, which purust 1.6.1 needs (round five).
+ARG MIGRATORS=
 RUN --network=none set -eu; export HOME=/tmp; mkdir -p /versions; \
   for v in $(ls /purust); do \
     { echo "purust $v: $(/purust/$v/bin/purust --version 2>/dev/null | head -1), source $(git -C /purust/$v rev-parse HEAD)$([ -x /purust/$v/bin/purust-native ] || echo ' (its JavaScript build)')"; \
       grep -h -A1 'git: ' /b/$v/round2/spago.yaml | paste - - - | awk -v v=$v '{print "port " v ": " $2 " " $4}'; } > /versions/purust-$v; \
     for r in round1 first round2; do cd /b/$v/$r; /purust/$v/bin/purust --main Main; done; \
-    for r in mig mig-first; do cd /b/$v/$r; /purust/$v/bin/purust --main Migrator.Main --single-threaded; done; \
+    case " ${MIGRATORS:-$v} " in *" $v "*) ;; *) rm -r /b/$v/mig*; continue ;; esac; \
+    for r in mig mig-first; do cp -r /b/$v/$r /b/$v/$r-auto; \
+      cd /b/$v/$r; /purust/$v/bin/purust --main Migrator.Main --single-threaded; \
+      cd /b/$v/$r-auto; /purust/$v/bin/purust --main Migrator.Main; done; \
   done
 
 # --- Rust to binaries --------------------------------------------------------
@@ -45,7 +52,7 @@ COPY --from=purescript /b /b
 RUN set -eu; for d in /b/*/*/output/purust_output; do cargo fetch --manifest-path $d/Cargo.toml; done
 RUN --network=none set -eu; mkdir -p /out; \
   for d in /b/*/*/output/purust_output; do r=${d%/output/*}; r=${r#/b/}; \
-    cargo build --release --offline --manifest-path $d/Cargo.toml; \
+    cargo build --release --offline --manifest-path $d/Cargo.toml || { echo "$r: DOES NOT COMPILE" | tee -a /out/versions; rm -rf $d/target; continue; }; \
     install -s -D $d/target/release/purust_output /out/purust/$r; \
     { rustc --version; sed -n '/^\[profile.release\]/,/^$/p' $d/Cargo.toml | paste -s -d' '; \
       grep -A1 'name = ".*mimalloc' $d/Cargo.lock | grep -v -- -- | paste - -; } | sed "s|^|$r: |" >> /out/versions; \

@@ -1,0 +1,8 @@
+1.3.1 called (no flag): compiles, exit 0: 42
+1.3.1 called --single-threaded: compiles, exit 0: 42
+1.3.1 uncalled (no flag): compiles, exit 0: hello world
+1.3.1 uncalled --single-threaded: compiles, exit 0: hello world
+1.6.1 called (no flag): compiles, exit 0: 42
+1.6.1 called --single-threaded: compiles, exit 101:  thread 'purust-main' (2987) panicked at Purs_Main/src/lib.rs:29:33: not implemented note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+1.6.1 uncalled (no flag): DOES NOT COMPILE: error: could not compile `Purs_Main` (lib) due to 2 previous errors|error[E0599]: no method named `write_str` found for struct `std::string::String` in the current scope
+1.6.1 uncalled --single-threaded: DOES NOT COMPILE: error: could not compile `Purs_Main` (lib) due to 2 previous errors|error[E0599]: no method named `write_str` found for struct `std::string::String` in the current scope

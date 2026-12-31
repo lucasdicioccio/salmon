@@ -1,0 +1,15 @@
+== facts: 2026-12-30T21:10:31Z, load 0.46 2.36 4.08
+== start: 2026-12-30T21:11:18Z, load 0.77 2.15 3.92
+== fold: 2026-12-30T21:12:01Z, load 1.02 2.05 3.81
+== mem: 2026-12-30T21:56:13Z, load 1.00 1.00 1.15
+== conflicts: 2026-12-30T23:06:38Z, load 1.00 1.01 1.00
+== dedup: 2026-12-30T23:10:20Z, load 0.94 1.01 1.00
+== tree: 2026-12-30T23:10:26Z, load 0.95 1.01 1.00
+== limits: 2026-12-30T23:29:11Z, load 0.96 1.01 1.00
+== summary: 2026-12-31T00:06:54Z, load 1.02 1.03 1.00
+== with 1.1.0, compact and compact-lazy only
+== mem: 2026-12-30T23:10:46Z, load 0.96 1.00 1.00
+== with 1.2.0, compact on tree2 of a million only
+== fold: 2026-12-30T23:23:18Z, load 1.00 1.00 1.00
+== dedup again
+== dedup: 2026-12-30T23:28:43Z, load 1.01 1.01 1.00

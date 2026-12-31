@@ -1,0 +1,180 @@
+# haskell: The Glorious Glasgow Haskell Compilation System, version 9.10.3
+# haskell: ghc-options:      -threaded -rtsopts "-with-rtsopts=-T"
+# haskell: optimisation: cabal's default, -O1
+# purust 1.1.0: purust 1.1.0, source 086b0d44e201e67e6f4e0f5d76b1c0a8e98b02ac
+# port 1.1.0: https://github.com/0x000000000000000000001/purust-arrays.git 11373102c5d5fc15be72b2ef5791b7cea83a387f
+# port 1.1.0: https://github.com/0x000000000000000000001/purust-console.git ae4f0510649d5ff41372a7ec8ff174338a274309
+# port 1.1.0: https://github.com/0x000000000000000000001/purust-effect.git 812e11f6d4e28477e6f1b9df220c549a9f5b1600
+# port 1.1.0: https://github.com/0x000000000000000000001/purust-exists.git 8bfa09e9cb44f753060bb2e669f19b213644d759
+# port 1.1.0: https://github.com/0x000000000000000000001/purust-foldable-traversable.git e7b5df4ca334515b7868f2dfa280c527540bbdac
+# port 1.1.0: https://github.com/0x000000000000000000001/purust-free.git 8f03e10b3db20555c0bc5f3493cb9cdeabfd5323
+# port 1.1.0: https://github.com/0x000000000000000000001/purust-functions.git 2e1acf0f2acbb3fa202b6402f6e75ce4cb1b49d9
+# port 1.1.0: https://github.com/0x000000000000000000001/purust-integers.git 74642e3d99669f3a5a5b2e991e47369bdc36f7f2
+# port 1.1.0: https://github.com/0x000000000000000000001/purust-lazy.git 7aeaa6100877e4f60671d3509e505fe185eff10b
+# port 1.1.0: https://github.com/0x000000000000000000001/purust-numbers.git 18aaf7c0f040a377745ca972c91a19c47a40ae16
+# port 1.1.0: https://github.com/0x000000000000000000001/purust-ordered-collections.git 52d046dd0dfc8e30c06bf342ac90d31e7f069d04
+# port 1.1.0: https://github.com/0x000000000000000000001/purust-partial.git 9aaadefb8c7ccaca4adc6d5517ed1e3aedf4915d
+# port 1.1.0: https://github.com/0x000000000000000000001/purust-prelude.git 7371cbf07ad9df2f70a56df1c0d291185cc95d9e
+# port 1.1.0: https://github.com/0x000000000000000000001/purust-refs.git 0374ad7bfc97d41339abbf7d539bbc845f1feaaa
+# port 1.1.0: https://github.com/0x000000000000000000001/purust-st.git 07bb49be528bc148aed1cbe962bee6bf09531c8c
+# port 1.1.0: https://github.com/0x000000000000000000001/purust-unfoldable.git adfd4689eb98aa559b5522ae91f46e28102cdffe
+# port 1.1.0: https://github.com/0x000000000000000000001/purust-unsafe-coerce.git 3b4339b9bd47a0418c85e3a7fdb0ec8dbdf7cf1a
+# purust 1.2.0: purust 1.2.0, source 8a84f0e9d7bc2c3fd0e07fc58d5270ec7b33077e
+# port 1.2.0: https://github.com/0x000000000000000000001/purust-arrays.git 11373102c5d5fc15be72b2ef5791b7cea83a387f
+# port 1.2.0: https://github.com/0x000000000000000000001/purust-console.git ae4f0510649d5ff41372a7ec8ff174338a274309
+# port 1.2.0: https://github.com/0x000000000000000000001/purust-effect.git 812e11f6d4e28477e6f1b9df220c549a9f5b1600
+# port 1.2.0: https://github.com/0x000000000000000000001/purust-exists.git 8bfa09e9cb44f753060bb2e669f19b213644d759
+# port 1.2.0: https://github.com/0x000000000000000000001/purust-foldable-traversable.git e7b5df4ca334515b7868f2dfa280c527540bbdac
+# port 1.2.0: https://github.com/0x000000000000000000001/purust-free.git 8f03e10b3db20555c0bc5f3493cb9cdeabfd5323
+# port 1.2.0: https://github.com/0x000000000000000000001/purust-functions.git 2e1acf0f2acbb3fa202b6402f6e75ce4cb1b49d9
+# port 1.2.0: https://github.com/0x000000000000000000001/purust-integers.git 74642e3d99669f3a5a5b2e991e47369bdc36f7f2
+# port 1.2.0: https://github.com/0x000000000000000000001/purust-lazy.git 7aeaa6100877e4f60671d3509e505fe185eff10b
+# port 1.2.0: https://github.com/0x000000000000000000001/purust-numbers.git 18aaf7c0f040a377745ca972c91a19c47a40ae16
+# port 1.2.0: https://github.com/0x000000000000000000001/purust-ordered-collections.git 52d046dd0dfc8e30c06bf342ac90d31e7f069d04
+# port 1.2.0: https://github.com/0x000000000000000000001/purust-partial.git 9aaadefb8c7ccaca4adc6d5517ed1e3aedf4915d
+# port 1.2.0: https://github.com/0x000000000000000000001/purust-prelude.git 7371cbf07ad9df2f70a56df1c0d291185cc95d9e
+# port 1.2.0: https://github.com/0x000000000000000000001/purust-refs.git 0374ad7bfc97d41339abbf7d539bbc845f1feaaa
+# port 1.2.0: https://github.com/0x000000000000000000001/purust-st.git 07bb49be528bc148aed1cbe962bee6bf09531c8c
+# port 1.2.0: https://github.com/0x000000000000000000001/purust-unfoldable.git adfd4689eb98aa559b5522ae91f46e28102cdffe
+# port 1.2.0: https://github.com/0x000000000000000000001/purust-unsafe-coerce.git 3b4339b9bd47a0418c85e3a7fdb0ec8dbdf7cf1a
+# purust 1.3.1: purust 1.3.1, source 05164f30e387138ed128898c632989ffdac5ff41
+# port 1.3.1: https://github.com/0x000000000000000000001/purust-arrays.git 35b28e197a3791f6bb5c2ddc8dca4bbc03ff1d44
+# port 1.3.1: https://github.com/0x000000000000000000001/purust-console.git ae4f0510649d5ff41372a7ec8ff174338a274309
+# port 1.3.1: https://github.com/0x000000000000000000001/purust-effect.git b81bad29d4ed3ee3525611112e6c6f8e72935cf8
+# port 1.3.1: https://github.com/0x000000000000000000001/purust-exists.git 8bfa09e9cb44f753060bb2e669f19b213644d759
+# port 1.3.1: https://github.com/0x000000000000000000001/purust-foldable-traversable.git e7b5df4ca334515b7868f2dfa280c527540bbdac
+# port 1.3.1: https://github.com/0x000000000000000000001/purust-free.git 8f03e10b3db20555c0bc5f3493cb9cdeabfd5323
+# port 1.3.1: https://github.com/0x000000000000000000001/purust-functions.git 2e1acf0f2acbb3fa202b6402f6e75ce4cb1b49d9
+# port 1.3.1: https://github.com/0x000000000000000000001/purust-integers.git 74642e3d99669f3a5a5b2e991e47369bdc36f7f2
+# port 1.3.1: https://github.com/0x000000000000000000001/purust-lazy.git 7aeaa6100877e4f60671d3509e505fe185eff10b
+# port 1.3.1: https://github.com/0x000000000000000000001/purust-numbers.git 18aaf7c0f040a377745ca972c91a19c47a40ae16
+# port 1.3.1: https://github.com/0x000000000000000000001/purust-ordered-collections.git 52d046dd0dfc8e30c06bf342ac90d31e7f069d04
+# port 1.3.1: https://github.com/0x000000000000000000001/purust-partial.git 9aaadefb8c7ccaca4adc6d5517ed1e3aedf4915d
+# port 1.3.1: https://github.com/0x000000000000000000001/purust-prelude.git 7371cbf07ad9df2f70a56df1c0d291185cc95d9e
+# port 1.3.1: https://github.com/0x000000000000000000001/purust-refs.git 0374ad7bfc97d41339abbf7d539bbc845f1feaaa
+# port 1.3.1: https://github.com/0x000000000000000000001/purust-st.git 6bc08f84b76c6a1b4cd2fd4dc8adda20a76a7a8f
+# port 1.3.1: https://github.com/0x000000000000000000001/purust-unfoldable.git adfd4689eb98aa559b5522ae91f46e28102cdffe
+# port 1.3.1: https://github.com/0x000000000000000000001/purust-unsafe-coerce.git 3b4339b9bd47a0418c85e3a7fdb0ec8dbdf7cf1a
+# purust 1.6.1: purust 1.6.1, source 451a2066474556c5c98db536f63e92cd899cb37e
+# port 1.6.1: https://github.com/0x000000000000000000001/purust-arrays.git d45489a4869e28e6825d415b56caef7f4731b266
+# port 1.6.1: https://github.com/0x000000000000000000001/purust-console.git ae4f0510649d5ff41372a7ec8ff174338a274309
+# port 1.6.1: https://github.com/0x000000000000000000001/purust-effect.git b81bad29d4ed3ee3525611112e6c6f8e72935cf8
+# port 1.6.1: https://github.com/0x000000000000000000001/purust-exists.git 8bfa09e9cb44f753060bb2e669f19b213644d759
+# port 1.6.1: https://github.com/0x000000000000000000001/purust-foldable-traversable.git 21019b5d97422ebadfbb01d758077a35a0ac3096
+# port 1.6.1: https://github.com/0x000000000000000000001/purust-free.git 8f03e10b3db20555c0bc5f3493cb9cdeabfd5323
+# port 1.6.1: https://github.com/0x000000000000000000001/purust-functions.git 2e1acf0f2acbb3fa202b6402f6e75ce4cb1b49d9
+# port 1.6.1: https://github.com/0x000000000000000000001/purust-integers.git 0501149a561cf9d2ad8e3bac589ac821f5bc2ead
+# port 1.6.1: https://github.com/0x000000000000000000001/purust-lazy.git 7aeaa6100877e4f60671d3509e505fe185eff10b
+# port 1.6.1: https://github.com/0x000000000000000000001/purust-numbers.git 5ba97b4263dda1269e5166905376b592ffb045aa
+# port 1.6.1: https://github.com/0x000000000000000000001/purust-ordered-collections.git 52d046dd0dfc8e30c06bf342ac90d31e7f069d04
+# port 1.6.1: https://github.com/0x000000000000000000001/purust-partial.git 9aaadefb8c7ccaca4adc6d5517ed1e3aedf4915d
+# port 1.6.1: https://github.com/0x000000000000000000001/purust-prelude.git 793aabc89ae034e4dc07a67090d5580303996167
+# port 1.6.1: https://github.com/0x000000000000000000001/purust-refs.git 0374ad7bfc97d41339abbf7d539bbc845f1feaaa
+# port 1.6.1: https://github.com/0x000000000000000000001/purust-st.git 6bc08f84b76c6a1b4cd2fd4dc8adda20a76a7a8f
+# port 1.6.1: https://github.com/0x000000000000000000001/purust-unfoldable.git adfd4689eb98aa559b5522ae91f46e28102cdffe
+# port 1.6.1: https://github.com/0x000000000000000000001/purust-unsafe-coerce.git 3b4339b9bd47a0418c85e3a7fdb0ec8dbdf7cf1a
+# 1.1.0/first: rustc 1.100.1 (20ddd0171 2026-11-25)
+# 1.1.0/first: [profile.release] debug = false opt-level = 3 lto = "thin" 
+# 1.1.0/first: name = "libmimalloc-sys"	version = "0.1.49"
+# 1.1.0/first: name = "mimalloc"	version = "0.1.52"
+# 1.1.0/round1: rustc 1.100.1 (20ddd0171 2026-11-25)
+# 1.1.0/round1: [profile.release] debug = false opt-level = 3 lto = "thin" 
+# 1.1.0/round1: name = "libmimalloc-sys"	version = "0.1.49"
+# 1.1.0/round1: name = "mimalloc"	version = "0.1.52"
+# 1.1.0/round2: rustc 1.100.1 (20ddd0171 2026-11-25)
+# 1.1.0/round2: [profile.release] debug = false opt-level = 3 lto = "thin" 
+# 1.1.0/round2: name = "libmimalloc-sys"	version = "0.1.49"
+# 1.1.0/round2: name = "mimalloc"	version = "0.1.52"
+# 1.2.0/first: rustc 1.100.1 (20ddd0171 2026-11-25)
+# 1.2.0/first: [profile.release] debug = false opt-level = 3 lto = "thin" 
+# 1.2.0/first: name = "libmimalloc-sys"	version = "0.1.49"
+# 1.2.0/first: name = "mimalloc"	version = "0.1.52"
+# 1.2.0/round1: rustc 1.100.1 (20ddd0171 2026-11-25)
+# 1.2.0/round1: [profile.release] debug = false opt-level = 3 lto = "thin" 
+# 1.2.0/round1: name = "libmimalloc-sys"	version = "0.1.49"
+# 1.2.0/round1: name = "mimalloc"	version = "0.1.52"
+# 1.2.0/round2: rustc 1.100.1 (20ddd0171 2026-11-25)
+# 1.2.0/round2: [profile.release] debug = false opt-level = 3 lto = "thin" 
+# 1.2.0/round2: name = "libmimalloc-sys"	version = "0.1.49"
+# 1.2.0/round2: name = "mimalloc"	version = "0.1.52"
+# 1.3.1/first: rustc 1.100.1 (20ddd0171 2026-11-25)
+# 1.3.1/first: [profile.release] debug = false opt-level = 3 lto = "thin" 
+# 1.3.1/first: name = "libmimalloc-sys"	version = "0.1.49"
+# 1.3.1/first: name = "mimalloc"	version = "0.1.52"
+# 1.3.1/mig-auto: rustc 1.100.1 (20ddd0171 2026-11-25)
+# 1.3.1/mig-auto: [profile.release] debug = false opt-level = 3 lto = "thin" 
+# 1.3.1/mig-auto: name = "libmimalloc-sys"	version = "0.1.49"
+# 1.3.1/mig-auto: name = "mimalloc"	version = "0.1.52"
+# 1.3.1/mig-first-auto: rustc 1.100.1 (20ddd0171 2026-11-25)
+# 1.3.1/mig-first-auto: [profile.release] debug = false opt-level = 3 lto = "thin" 
+# 1.3.1/mig-first-auto: name = "libmimalloc-sys"	version = "0.1.49"
+# 1.3.1/mig-first-auto: name = "mimalloc"	version = "0.1.52"
+# 1.3.1/mig-first: rustc 1.100.1 (20ddd0171 2026-11-25)
+# 1.3.1/mig-first: [profile.release] debug = false opt-level = 3 lto = "thin" 
+# 1.3.1/mig-first: name = "libmimalloc-sys"	version = "0.1.49"
+# 1.3.1/mig-first: name = "mimalloc"	version = "0.1.52"
+# 1.3.1/mig: rustc 1.100.1 (20ddd0171 2026-11-25)
+# 1.3.1/mig: [profile.release] debug = false opt-level = 3 lto = "thin" 
+# 1.3.1/mig: name = "libmimalloc-sys"	version = "0.1.49"
+# 1.3.1/mig: name = "mimalloc"	version = "0.1.52"
+# 1.3.1/round1: rustc 1.100.1 (20ddd0171 2026-11-25)
+# 1.3.1/round1: [profile.release] debug = false opt-level = 3 lto = "thin" 
+# 1.3.1/round1: name = "libmimalloc-sys"	version = "0.1.49"
+# 1.3.1/round1: name = "mimalloc"	version = "0.1.52"
+# 1.3.1/round2: rustc 1.100.1 (20ddd0171 2026-11-25)
+# 1.3.1/round2: [profile.release] debug = false opt-level = 3 lto = "thin" 
+# 1.3.1/round2: name = "libmimalloc-sys"	version = "0.1.49"
+# 1.3.1/round2: name = "mimalloc"	version = "0.1.52"
+# 1.6.1/first: rustc 1.100.1 (20ddd0171 2026-11-25)
+# 1.6.1/first: [profile.release] debug = false opt-level = 3 lto = "thin" 
+# 1.6.1/first: name = "libmimalloc-sys"	version = "0.1.49"
+# 1.6.1/first: name = "mimalloc"	version = "0.1.52"
+# 1.6.1/mig-auto: rustc 1.100.1 (20ddd0171 2026-11-25)
+# 1.6.1/mig-auto: [profile.release] debug = false opt-level = 3 lto = "thin" 
+# 1.6.1/mig-auto: name = "libmimalloc-sys"	version = "0.1.49"
+# 1.6.1/mig-auto: name = "mimalloc"	version = "0.1.52"
+# 1.6.1/mig-first-auto: rustc 1.100.1 (20ddd0171 2026-11-25)
+# 1.6.1/mig-first-auto: [profile.release] debug = false opt-level = 3 lto = "thin" 
+# 1.6.1/mig-first-auto: name = "libmimalloc-sys"	version = "0.1.49"
+# 1.6.1/mig-first-auto: name = "mimalloc"	version = "0.1.52"
+# 1.6.1/mig-first: DOES NOT COMPILE
+# 1.6.1/mig: DOES NOT COMPILE
+# 1.6.1/round1: rustc 1.100.1 (20ddd0171 2026-11-25)
+# 1.6.1/round1: [profile.release] debug = false opt-level = 3 lto = "thin" 
+# 1.6.1/round1: name = "libmimalloc-sys"	version = "0.1.49"
+# 1.6.1/round1: name = "mimalloc"	version = "0.1.52"
+# 1.6.1/round2: rustc 1.100.1 (20ddd0171 2026-11-25)
+# 1.6.1/round2: [profile.release] debug = false opt-level = 3 lto = "thin" 
+# 1.6.1/round2: name = "libmimalloc-sys"	version = "0.1.49"
+# 1.6.1/round2: name = "mimalloc"	version = "0.1.52"
+# Intel(R) Xeon(R) CPU E5-1410 v2 @ 2.80GHz, 8 CPUs seen, Linux 7.0
+# limits: cpu.max=400000 100000 memory.max=8589934592 memory.swap.max=0; every program pinned to CPU 3
+# transparent huge pages: always [madvise] never; governor: schedutil
+# haskell: 18787048 bytes stripped, 4163352 gzipped, needs libm.so.6 libz.so.1 libgmp.so.10 libc.so.6
+# purust/1.1.0/first: 8309392 bytes stripped, 3068127 gzipped, needs libgcc_s.so.1 libm.so.6 libc.so.6
+# purust/1.1.0/round1: 3441024 bytes stripped, 1229824 gzipped, needs libgcc_s.so.1 libc.so.6
+# purust/1.1.0/round2: 5188544 bytes stripped, 1703399 gzipped, needs libgcc_s.so.1 libc.so.6
+# purust/1.2.0/first: 7616336 bytes stripped, 2907039 gzipped, needs libgcc_s.so.1 libm.so.6 libc.so.6
+# purust/1.2.0/round1: 2802624 bytes stripped, 1083251 gzipped, needs libgcc_s.so.1 libc.so.6
+# purust/1.2.0/round2: 3969024 bytes stripped, 1439707 gzipped, needs libgcc_s.so.1 libc.so.6
+# purust/1.3.1/first: 7470608 bytes stripped, 2821059 gzipped, needs libgcc_s.so.1 libm.so.6 libc.so.6
+# purust/1.3.1/mig: 8128720 bytes stripped, 3124963 gzipped, needs libgcc_s.so.1 libm.so.6 libc.so.6
+# purust/1.3.1/mig-auto: 8544208 bytes stripped, 3278262 gzipped, needs libgcc_s.so.1 libm.so.6 libc.so.6
+# purust/1.3.1/mig-first: 8134352 bytes stripped, 3129786 gzipped, needs libgcc_s.so.1 libm.so.6 libc.so.6
+# purust/1.3.1/mig-first-auto: 8581904 bytes stripped, 3292750 gzipped, needs libgcc_s.so.1 libm.so.6 libc.so.6
+# purust/1.3.1/round1: 2662976 bytes stripped, 1003665 gzipped, needs libgcc_s.so.1 libc.so.6
+# purust/1.3.1/round2: 3541440 bytes stripped, 1273366 gzipped, needs libgcc_s.so.1 libc.so.6
+# purust/1.6.1/first: 7806544 bytes stripped, 2985740 gzipped, needs libgcc_s.so.1 libm.so.6 libc.so.6
+# purust/1.6.1/mig-auto: 9062224 bytes stripped, 3458887 gzipped, needs libgcc_s.so.1 libm.so.6 libc.so.6
+# purust/1.6.1/mig-first-auto: 9116304 bytes stripped, 3477002 gzipped, needs libgcc_s.so.1 libm.so.6 libc.so.6
+# purust/1.6.1/round1: 2978432 bytes stripped, 1162866 gzipped, needs libgcc_s.so.1 libc.so.6
+# purust/1.6.1/round2: 4034240 bytes stripped, 1466868 gzipped, needs libgcc_s.so.1 libc.so.6
+#  ,("GHC version", "9.10.3")
+#  ,("RTS way", "rts_thr")
+# threads: ./haskell mem: 5
+# threads: purust/1.3.1/round1 mem: 2
+# threads: purust/1.3.1/round2 mem round1: 2
+# threads: purust/1.3.1/round2 mem compact: 2
+# threads: purust/1.6.1/round1 mem: 2
+# threads: purust/1.6.1/round2 mem round1: 2
+# threads: purust/1.6.1/round2 mem compact: 2

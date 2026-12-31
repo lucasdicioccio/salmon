@@ -761,6 +761,12 @@ comparison can be repeated. Its `README.md` has the pins and the exact steps.
 - **Round four (2026-12-27, feature `8aa81960`), `specs/purescript-purust-round-four.md`.** purust 1.2.0 and 1.3.1 side by side; rows in
   `bench/results/round-four/`. 1.3.1 fixes the doubled request body, the wrongly rejected program and `TransitiveDctorExportError`, and most of the
   flat-array slowdown (not on `tree2` of a million). **Not run:** what round three lists, and 1.3.0 itself.
+- **Round five (2026-12-31, feature `6d79e0f9`), `specs/purescript-purust-round-five.md`.** purust 1.6.1 against ten expectations of its author, with 1.3.1
+  beside it; rows in `bench/results/round-five/`. Much faster folds, equal digests, more memory, and the recursive checks need more stack (the chain of
+  1 000 000 overflows). **With 1.6.1 do not pass `--single-threaded` to the migrator**: it empties foreign functions that use a thread
+  (`Host.run` feeds a child from one) and drops trait imports, so the migrator does not compile; `probes/threads/` has both in a few lines. The bench
+  builds the migrator with and without the flag (`-auto`) and leaves out what does not compile. **Not run:** 1.4.0 to 1.6.0, the migrator's `up`/`down`
+  against PostgreSQL with 1.6.1, several cores, arm64, macOS.
 
 ## `rs/`: experimental Rust clients of `run serve --http`
 

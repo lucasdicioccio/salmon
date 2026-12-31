@@ -1,0 +1,14 @@
+== purust 1.3.1
+no Cargo.lock, --locked:     exit 1: [purust] error: cargo build failed:|error: cannot create the lock file /tmp/l/output/purust_output/Cargo.lock because --locked was passed to prevent this|help: to generate the lock file without accessing the network, remove the --locked flag and use --offline instead.|
+no Cargo.lock, no --locked:  exit 0: 
+the lock kept, --locked:     exit 0: 
+  the lock is untouched and is the one used
+a stale lock, --locked:      exit 1: [purust] error: cargo build failed:|error: cannot update the lock file /tmp/l/output/purust_output/Cargo.lock because --locked was passed to prevent this|help: to generate the lock file without accessing the network, remove the --locked flag and use --offline instead.|
+a stale lock, no --locked:   exit 0: 
+== purust 1.6.1
+no Cargo.lock, --locked:     exit 1: [purust] error: cargo build failed:|error: cannot create the lock file /tmp/l/output/purust_output/Cargo.lock because --locked was passed to prevent this|help: to generate the lock file without accessing the network, remove the --locked flag and use --offline instead.|
+no Cargo.lock, no --locked:  exit 0: 
+the lock kept, --locked:     exit 0: 
+  the lock is untouched and is the one used
+a stale lock, --locked:      exit 1: [purust] error: cargo build failed:|error: cannot update the lock file /tmp/l/output/purust_output/Cargo.lock because --locked was passed to prevent this|help: to generate the lock file without accessing the network, remove the --locked flag and use --offline instead.|
+a stale lock, no --locked:   exit 0: 

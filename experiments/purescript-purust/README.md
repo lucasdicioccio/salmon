@@ -8,7 +8,8 @@ experiment behind `specs/purescript-purust-study.md` (round one: the core) and
 `specs/purescript-purust-round-two.md` (round two: memory, and the migrator), which have the
 findings and the recommendations, and `specs/purescript-purust-round-three.md` (purust 1.1.0 and 1.2.0
 measured with the same programs, and the code as it was first written) and
-`specs/purescript-purust-round-four.md` (1.2.0 and 1.3.1, and the four defects round three reported). Read those first. To run the comparison of the two again, with
+`specs/purescript-purust-round-four.md` (1.2.0 and 1.3.1, and the four defects round three reported) and
+`specs/purescript-purust-round-five.md` (1.6.1 against its author's ten expectations). Read those first. To run the comparison of the two again, with
 this purust or another, go straight to "The comparison".
 
 **This is not a salmon package.** It is outside `cabal.project`, outside the `rs/` cargo workspace
@@ -177,11 +178,12 @@ STEPS="mem summary" RUNS=7 bench/compare.sh OUT   # some steps, on the image alr
 CORE= bench/compare.sh OUT                 # not pinned
 VERSIONS=1.3.1 PROGRAMS=compact STEPS=mem bench/compare.sh OUT   # one program of one purust in the image
 LIMIT_RUNS=3 STEPS=limits bench/compare.sh OUT                    # the deep chains three times
+MIGRATORS=1.6.1 STEPS=build bench/compare.sh OUT                  # the migrator with this purust only
 ```
 
 Before round three nothing was pinned, and round one's port was not run on the chain of 1 000 000, where 1.0.0 overflows
 its stack: with that release the script now reports those runs as failed. `bench/results/purust-1.0.0/` holds the rows
-behind the first two studies and `bench/results/round-three/` and `round-four/` those of the later ones: `python3 bench/summary.py DIR` prints
+behind the first two studies and `bench/results/round-three/`, `round-four/` and `round-five/` those of the later ones: `python3 bench/summary.py DIR` prints
 their tables.
 
 The library ports move to the commits that each purust records in its `bootstrap-sources.json`; `facts.tsv` lists what
@@ -228,7 +230,8 @@ run none  $I sh -c 'cd /w/mig/output/purust_output && cargo build --release --of
 cp "$W/mig/output/purust_output/target/release/purust_output" "$W/bin/purs-migrator"
 ```
 
-`--single-threaded` because purust switches every reference count to an atomic one when it sees
+**purust 1.6.1 rejects this with `--single-threaded`; leave the flag out there** (`specs/purescript-purust-round-five.md`, "The
+fault"; `probes/threads/` reproduces it). The flag is there because purust switches every reference count to an atomic one when it sees
 `std::thread` in a foreign module. Here a thread only feeds a child's standard input and touches
 no PureScript value. `--main Migrator.Bench` builds the loops that time the foreign functions.
 
