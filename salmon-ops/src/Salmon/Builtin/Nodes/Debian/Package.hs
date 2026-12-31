@@ -418,7 +418,8 @@ both want the dpkg lock. Today the two batches are in different convergence
 passes anyway, so the edge is redundant; once nodes run concurrently it is
 what serialises them, and an edge costs nothing and needs no retry loop to
 tell "could not lock" from "no such package". Removals first is also simply
-the right order — it is what one would do by hand to clear conflicts.
+the right order — it is what one would do by hand to clear conflicts — which
+is why this is not a shared name ("Salmon.Op.Exclusive"): that has no order.
 
 The 'aptIndex' nodes those @deb@ nodes depend on are collected the same way,
 into one node asking after every wanted package at once, which the install

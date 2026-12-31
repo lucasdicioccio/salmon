@@ -16,12 +16,15 @@ import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import Data.Set (Set)
 import Data.Text (Text)
+import Test.QuickCheck (Property, conjoin, elements, forAll, listOf1, resize, sublistOf, (===))
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
+import Test.Tasty.QuickCheck (testProperty)
 
-import Salmon.Builtin.Extension (Extension, Op, deps, dynamics, evalDeps, help, nodeps, notes, op, ref)
+import Salmon.Builtin.Extension (Extension, Op, deps, dynamics, evalDeps, help, nodeps, notes, op, opAct, ref)
 import qualified Salmon.Builtin.Nodes.Debian.Package as Debian
 import qualified Salmon.Op.Dag as Dag
+import Salmon.Op.Exclusive (exclusive, exclusiveNames)
 import Salmon.Op.Actions (Act (..))
 import Salmon.Op.Ref (Ref, mkRef)
 import Salmon.Op.Rewrite (Phase (..))
@@ -44,6 +47,7 @@ tests =
         , testCase "a deb node depends on an apt index node for its package" debDependsOnIndex
         , testCase "the index nodes of wanted packages become one, under the install batch" indexBatched
         , testCase "index nodes are left as declared on the way down" indexNotBatchedDown
+        , testProperty "a batch needs to itself what its members needed, and is as declared when they needed nothing" propNamesKept
         ]
 
 -------------------------------------------------------------------------------
@@ -280,3 +284,25 @@ noPackagesNoOp = do
         c = computeWith (Phase (allRefs root) Set.empty) root
     assertEqual "no batch introduced" [] (batchRefs c)
     assertEqual "same nodes as declared" (Dag.dagOrder dag) (Dag.dagOrder (Rewrite.computedDag c))
+
+{- | Some nodes of a graph, with the names they declare ("Salmon.Op.Exclusive"),
+collapsed into a node that declares names of its own.
+-}
+propNamesKept :: Property
+propNamesKept =
+    forAll (resize 6 (listOf1 ((,) <$> elements [True, False] <*> names))) $ \nodes -> forAll names $ \own ->
+        let one i ns = op "member" nodeps $ \x -> x{ref = mkRef "member" (i :: Int), dynamics = [exclusive ns | not (null ns)]}
+            dag = Dag.foldDag Dag.sameRepresentative (evalDeps (op "root" (deps [one i ns | (i, (_, ns)) <- zip [0 ..] nodes]) $ \x -> x{ref = mkRef "root" ()}))
+            members = Set.fromList [mkRef "member" (i :: Int) | (i, (True, _)) <- zip [0 ..] nodes]
+            batch = opAct (op "batch" nodeps $ \x -> x{ref = mkRef "batch" (), dynamics = [exclusive own | not (null own)]})
+            into act = Dag.representativeOf (Rewrite.computedDag (Rewrite.introduce act members (Rewrite.Rewritten dag Map.empty))) (mkRef "batch" ())
+            needed = Set.fromList (concat [ns | (True, ns) <- nodes])
+         in case (batch, batch >>= into) of
+                (Just declared, Just made) ->
+                    conjoin
+                        [ exclusiveNames made.extension === Set.union needed (Set.fromList own)
+                        , Dag.sameRepresentative declared made === Set.isSubsetOf needed (Set.fromList own)
+                        ]
+                (_, made) -> (length made, members) === (0, Set.empty)
+  where
+    names = sublistOf ["a", "b", "c" :: Text]

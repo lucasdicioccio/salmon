@@ -184,6 +184,7 @@ declare straight from a directive JSON file instead of seed args.
 | a non-`managed` node re-applying itself on a timer instead of parking | ❌ | `supReapply` (§6), narrowly |
 | addressing a batch/rewrite-introduced node that has no declared path | ❌ | a `#ref` selector (§9) |
 | bounding how many nodes converge at once | ❌ (unbounded by default) | `--max-concurrency N` (§10) |
+| two nodes never acting at the same time | ❌ | the same `exclusive` name on both (§10) |
 | reports a script can parse | ❌ (text by default) | `--json` (§11) |
 | fetching declarations from a registry instead of typing them | ❌ (stdin only) | `--follow DIR --label L` (§12) |
 | a second operator or a tool attached to a running `serve` | ❌ (stdin only by default) | `--listen PATH` (§13) |
@@ -447,8 +448,15 @@ instead.
 `check`/`up`/`down` at once, across one convergence pass. Useful on a
 machine where unbounded *width* itself is the problem (CPU/IO contention, an
 outbound connection limit) rather than two specific nodes fighting over one
-resource — that case is still an edge (a dependency) or a collection's job,
-not this flag's. Omit it for the old, unbounded behavior (the default).
+resource — that is not this flag's job. Omit it for the old, unbounded
+behavior (the default).
+
+Two nodes that fight over one thing (a lock, a build directory) each declare
+its name, `dynamics = [exclusive ["dpkg"]]` (`Salmon.Op.Exclusive`). They never
+act at the same time then, in a pass or while tended; nodes that share no name
+are not held up. One that waits says so once: `waiting for dpkg (debs has it)`.
+Where one has to go before the other, that is an edge (a dependency), and
+hundreds of like nodes are better made one (§9).
 
 ### Other options at the start
 

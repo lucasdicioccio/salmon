@@ -23,6 +23,7 @@ module Test.Harness (
     runUp,
     runDown,
     runDownCapturing,
+    hearing,
 
     -- * scratch filesystem
     withTempDir,
@@ -102,6 +103,7 @@ module Test.Harness (
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (mapConcurrently)
 import Control.Concurrent.MVar (MVar, newMVar, withMVar)
+import Control.Concurrent.STM (atomically, modifyTVar', newTVarIO, readTVar, readTVarIO, retry)
 import Control.Exception (IOException, bracket, bracket_, evaluate, onException, try)
 import Control.Monad (forM_, unless, void)
 import Control.Monad.Identity (Identity, runIdentity)
@@ -112,6 +114,7 @@ import qualified Data.ByteString.Lazy as LByteString
 import Data.List (intercalate, isInfixOf)
 import qualified Data.List as List
 import Data.Maybe (mapMaybe)
+import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Network.Socket as Socket
 import Numeric (showHex)
@@ -123,6 +126,7 @@ import Salmon.Actions.UpDown (downTree, upTree)
 import qualified Salmon.Op.Gather as Gather
 import qualified Salmon.Op.Rewrite as Rewrite
 import Salmon.Builtin.Extension (Extension (..), Op, Track', ignoreTrack)
+import qualified Salmon.Builtin.NodeLog as NodeLog
 import qualified Salmon.Builtin.Nodes.Binary as Binary
 import qualified Salmon.Builtin.Nodes.Debian.TreeLock as TreeLock
 import qualified Salmon.Builtin.Nodes.Keys as Keys
@@ -155,6 +159,19 @@ capture = do
     ref <- newIORef []
     let r = ReporterM $ \x -> atomicModifyIORef' ref (\xs -> (x : xs, ()))
     pure (r, reverse <$> readIORef ref)
+
+{- | Hear what nodes say ("Salmon.Builtin.NodeLog") while the body runs. It is
+handed a wait for a line starting with this text (said already, or not yet)
+and the lines so far, oldest first: those of every node of the process.
+-}
+hearing :: ((Text.Text -> IO ()) -> IO [Text.Text] -> IO a) -> IO a
+hearing body = do
+    heard <- newTVarIO []
+    let awaitLine t = atomically $ do
+            ls <- readTVar heard
+            unless (any (t `Text.isPrefixOf`) ls) retry
+    NodeLog.withSink (ReporterM (\l -> atomically (modifyTVar' heard (NodeLog.lineText l :)))) $
+        body awaitLine (reverse <$> readTVarIO heard)
 
 -- | 'Op'-graph traversal is 'Identity'-effectful in this codebase; both
 -- entry points below hardcode that natural transformation.

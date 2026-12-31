@@ -52,6 +52,7 @@ import qualified Salmon.Builtin.Nodes.Daemon as Daemon
 import qualified Salmon.Builtin.Nodes.Filesystem as FS
 import Salmon.Op.Actions (Act (..))
 import Salmon.Op.Configure (Configure (..))
+import Salmon.Op.Exclusive (exclusive)
 import qualified Salmon.Op.Ledger as Ledger
 import qualified Salmon.Op.Mailbox as Mailbox
 import Salmon.Op.Ref (Ref, mkRef, unRef)
@@ -63,7 +64,7 @@ import Salmon.Op.Track (Track (..))
 import qualified Salmon.Op.Window as Window
 import Salmon.Reporter (Reporter, ReporterM (..), silent)
 
-import Test.Harness (capture, privatePipe, withTempDir)
+import Test.Harness (capture, hearing, privatePipe, withTempDir)
 
 tests :: TestTree
 tests =
@@ -94,6 +95,7 @@ tests =
         , testCase "`help` with an unrecognised topic falls back to the full reference" helpUnknownTopicFallsBack
         , testCase "a registered rewrite batches across seeds and converges its members" rewriteBatchesAcrossSeeds
         , testCase "a rewrite's batch splits by direction when a seed is retired" rewriteSplitsOnRetire
+        , testCase "nodes that share a name take turns in a pass" sharedNameTakesTurns
         , testCase "an idle loop tends its nodes and puts a vanished effect back" idleLoopTends
         , testCase "`supervise off` leaves a vanished effect alone" superviseOffLeavesItAlone
         , testCase "a node that owns a process keeps it across commands, and loses it on clear" ownedProcessSurvivesCommands
@@ -818,6 +820,24 @@ rewriteSplitsOnRetire =
         assertBool
             "and b was never in a removal batch"
             (all (\(_, ws) -> Widget "b" `notElem` ws) [b | b@("remove", _) <- batches])
+        assertAllConverged TurnUp w
+
+{- | "Salmon.Op.Exclusive" through the loop. Whichever node is in stays until
+the other has said that it waits, so a pass that let both in would not end.
+-}
+sharedNameTakesTurns :: IO ()
+sharedNameTakesTurns =
+    withTempDir $ \root -> hearing $ \heard _ -> do
+        let prog = Track $ \spec -> op "sharing" (deps [sharer n | n <- spec.specNames]) $ \x -> x{ref = mkRef "sharing" spec.specNames}
+            sharer n =
+                op (Text.pack n) nodeps $ \x ->
+                    x
+                        { ref = mkRef "sharer" n
+                        , dynamics = [exclusive ["serve-turns"]]
+                        , up = heard "waiting for serve-turns"
+                        }
+        (w, _, nodes) <- expect "the pass to end" (runServeWith [] prog root ["up a b"])
+        assertEqual "both, and what stands on them" 3 (dones nodes)
         assertAllConverged TurnUp w
 
 -------------------------------------------------------------------------------

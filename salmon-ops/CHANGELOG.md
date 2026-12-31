@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+* **`Salmon.Op.Exclusive` (new): two nodes that need one thing to themselves say so by name**, `dynamics = [exclusive ["dpkg"]]`, and
+  never act at the same time, in a pass of `run serve` (up and down) and while tended. Nodes that share no name still run side by side. A
+  waiting node takes no place of `--max-concurrency`, and says once what it waits for and who has it. Nothing changes for a node that
+  declares no name, and no builtin declares one. For who builds on the library: `Rewrite.introduce` is now for `Extension` only (it gives
+  a batch the names of its members), and `Concurrent.downDagConcurrent` also asks for `dynamics`.
 * **`run serve --journal FILE`: what is declared survives a restart** (`Salmon.Actions.Serve.Journal`, new). Off without the option,
   and then nothing changes. Every declaration, typed or fetched, is in the file before anything acts on it; the next start declares
   them again, finishes a teardown that was cut short, and, with `--follow`, takes down what a document lost while the loop was not

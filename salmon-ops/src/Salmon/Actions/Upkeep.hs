@@ -93,6 +93,16 @@ seen to have stopped, before its @up@ runs ('holdSiblings'), then resumed
 when it completes or gives up. Parking after a failure is nothing new: it is
 'Salmon.Op.Supervision.supGiveUpAfter', which the guard sets.
 
+= Names two nodes share
+
+A node that declares names ("Salmon.Op.Exclusive") has them to itself while
+its @up@, its @down@ or its re-apply runs ('exclusively'), against the other
+machines and against a pass alike. Not while its check is asked, and not for
+the life of a held action. The wait for a name is a choice against the mailbox
+and the halt like any other, is not silence to the watchdog, and comes after
+the siblings of a guarded node have stopped: the other way round, two guarded
+nodes could each wait for what the other has.
+
 = Failure is waited out, not contained
 
 This is the sharpest difference from the one-shot drivers and the reason
@@ -254,9 +264,11 @@ import System.Exit (ExitCode (..))
 
 import Salmon.Actions.UpDown (CheckResult (..), runCheck)
 import qualified Salmon.Actions.UpDown as UpDown
+import qualified Salmon.Builtin.NodeLog as NodeLog
 import Salmon.Op.Actions (Act (..))
 import Salmon.Op.Dag (Dag)
 import qualified Salmon.Op.Dag as Dag
+import qualified Salmon.Op.Exclusive as Exclusive
 import Salmon.Op.Guard (Guard (..), PreconditionUnmet (..), guardOf)
 import Salmon.Op.Question (AwaitingAnswer (..))
 import Salmon.Op.Mailbox (Instruction (..), Mailbox)
@@ -989,7 +1001,10 @@ startUpkeepCarrying windows report (Kept prior) (Carried remembered) tend dag = 
         unless (null ignored) $ say (Policy act policy ignored)
         let Peer box still = freshPeers Map.! aref
         drops <- newTVarIO 0
-        under' <- newTVarIO (under aref)
+        -- evaluated here: on the machine's own thread it would outgrow the
+        -- stack that thread starts with, for as long as the machine runs
+        -- (see 'napTimer').
+        under' <- newTVarIO $! under aref
         -- what the last machine for this node had latched into, or how
         -- many times in a row it had failed; only for the same
         -- representative, still wanted up. See 'Carried'.
@@ -1019,6 +1034,7 @@ startUpkeepCarrying windows report (Kept prior) (Carried remembered) tend dag = 
                     , ctxReattach = holds && reattaches act.extension
                     , ctxRecheck = windowsRecheck windows
                     , ctxCarry = carry
+                    , ctxNames = Exclusive.exclusiveNames act.extension
                     }
         -- A 'Settled' claim is about an effect that persists on its own, and
         -- a managed effect does not persist without a machine holding it. So
@@ -1181,6 +1197,8 @@ data Ctx ext = Ctx
     -- ^ a managed node whose action attaches to an effect already in place
     -- ("Salmon.Op.Reattach"): held even when its check is satisfied on the
     -- way in. 'False' for every other node.
+    , ctxNames :: !(Set Text)
+    -- ^ what this node needs to itself while it acts. See 'exclusively'.
     }
 
 {- | What 'upping' is to do about the node's own check before acting.
@@ -1522,7 +1540,7 @@ upkeep standing ctx = do
                             say (Acted (UpDown.Skip act))
                             reached verdict tally
                         Right _ -> case holding of
-                            Nothing -> oneShot d tally
+                            Nothing -> oneShot d told intent tally
                             Just action -> hold action tally
 
     {- | A guarded node whose preconditions are unmet: nothing starts, and it
@@ -1616,9 +1634,12 @@ upkeep standing ctx = do
     ('reached'), is parked ('gaveUp') or turns out not to be startable
     ('awaiting'). A failure that is going to be retried keeps them held
     through the backoff: the cluster is mid-operation, which is when a
-    sibling putting itself back does the most damage. -}
-    oneShot :: Delay -> Tally -> IO ()
-    oneShot d tally = do
+    sibling putting itself back does the most damage.
+
+    A node that had to wait for its names asks the windows again before it
+    acts: the one it was let through by may have closed. -}
+    oneShot :: Delay -> [Instruction] -> Intent -> Tally -> IO ()
+    oneShot d before intent tally = do
         refused <- holdSiblings ctx
         case refused of
             Just Halt -> pure ()
@@ -1628,33 +1649,53 @@ upkeep standing ctx = do
                 told <- announce ctx w
                 paused ctx told (attemptFrom d [] Consult tally) (attemptFrom d told Consult tally)
             Nothing -> do
-                say (Acted (UpDown.Eval act))
-                note status "up"
-                outcome <- UpDown.trySync act.extension.up
-                case outcome of
-                    Right () -> do
-                        say (Acted (UpDown.Done act))
-                        reached Success tally
-                    -- refused to start, which is not the operation failing:
-                    -- reported, so the operator sees why, and not counted
-                    -- toward giving up. See "Salmon.Builtin.Guarded".
-                    Left e | Just (PreconditionUnmet why) <- fromException e -> do
-                        say (Acted (UpDown.Failed act e))
-                        note status ("not started: " <> why)
+                ran <- exclusively ctx $ \waited -> do
+                    windowed <- if waited && not (before `has` Force) then ctxHold ctx else pure Free
+                    case windowed of
+                        HeldUntil next -> pure (Left next)
+                        Free -> do
+                            say (Acted (UpDown.Eval act))
+                            note status "up"
+                            Right <$> UpDown.trySync act.extension.up
+                case ran of
+                    Left Halt -> releaseHolds ctx
+                    -- told something while waiting for a name; nothing ran.
+                    -- What it was told before still stands.
+                    Left w -> do
+                        releaseHolds ctx
+                        told <- announce ctx w
+                        paused ctx told (attemptFrom d before intent tally) (attemptFrom d (before <> told) intent tally)
+                    Right (Left next) -> do
+                        releaseHolds ctx
                         say (Upkeep act WaitUp)
-                        awaiting d tally
-                    -- nobody has answered yet: not a failure either, and
-                    -- running @up@ again would not help. See
-                    -- "Salmon.Builtin.Question".
-                    Left e | Just asked <- fromException e -> do
-                        say (Acted (UpDown.Waiting act asked))
-                        note status asked.awaitingReason
-                        say (Upkeep act WaitUp)
-                        unanswered d tally
-                    Left e -> do
-                        say (Acted (UpDown.Failed act e))
-                        note status (Text.pack (show e))
-                        failed (Failure (Text.pack (show e))) tally
+                        heldBack next d intent tally
+                    Right (Right outcome) -> came outcome
+      where
+        came outcome =
+            case outcome of
+                Right () -> do
+                    say (Acted (UpDown.Done act))
+                    reached Success tally
+                -- refused to start, which is not the operation failing:
+                -- reported, so the operator sees why, and not counted
+                -- toward giving up. See "Salmon.Builtin.Guarded".
+                Left e | Just (PreconditionUnmet why) <- fromException e -> do
+                    say (Acted (UpDown.Failed act e))
+                    note status ("not started: " <> why)
+                    say (Upkeep act WaitUp)
+                    awaiting d tally
+                -- nobody has answered yet: not a failure either, and
+                -- running @up@ again would not help. See
+                -- "Salmon.Builtin.Question".
+                Left e | Just asked <- fromException e -> do
+                    say (Acted (UpDown.Waiting act asked))
+                    note status asked.awaitingReason
+                    say (Upkeep act WaitUp)
+                    unanswered d tally
+                Left e -> do
+                    say (Acted (UpDown.Failed act e))
+                    note status (Text.pack (show e))
+                    failed (Failure (Text.pack (show e))) tally
 
     {- | An action that /is/ the effect. 'withAsync' rather than 'async' is
     the whole of the teardown story: cancelling this machine's thread
@@ -1950,15 +1991,24 @@ upkeep standing ctx = do
     -}
     reapply :: Delay -> Tally -> Armed -> IO ()
     reapply d tally armed = do
-        say (Acted (UpDown.Eval act))
-        note status "reapply"
-        outcome <- UpDown.trySync act.extension.up
-        case outcome of
-            Right () -> do
+        ran <- exclusively ctx $ \_ -> do
+            say (Acted (UpDown.Eval act))
+            note status "reapply"
+            UpDown.trySync act.extension.up
+        case ran of
+            Left Halt -> pure ()
+            Left w -> do
+                told <- announce ctx w
+                paused ctx told (resting Immaterial d tally armed) $
+                    case override told of
+                        Just Satisfy -> satisfy
+                        Just Force -> attempt told (Regardless (Failure "forced")) tally
+                        _ -> reapply d tally armed
+            Right (Right ()) -> do
                 markOk ctx
                 say (Acted (UpDown.Done act))
                 resting Immaterial (relaxed d) tally armed
-            Left e -> do
+            Right (Left e) -> do
                 say (Acted (UpDown.Failed act e))
                 note status (Text.pack (show e))
                 failed (Failure (Text.pack (show e))) tally
@@ -2156,14 +2206,22 @@ downkeep standing ctx =
     downing d = do
         say (Downkeep act Downing)
         unsettle status TurnDown
-        say (Acted (UpDown.Eval act))
-        note status "down"
-        outcome <- UpDown.trySync act.extension.down
-        case outcome of
-            Right () -> do
+        ran <- exclusively ctx $ \_ -> do
+            say (Acted (UpDown.Eval act))
+            note status "down"
+            UpDown.trySync act.extension.down
+        case ran of
+            Left Halt -> pure ()
+            Left w -> do
+                told <- announce ctx w
+                paused ctx told (downing d) $
+                    case override told of
+                        Just Satisfy -> finished Skipped
+                        _ -> downing d
+            Right (Right ()) -> do
                 say (Acted (UpDown.Done act))
                 finished Success
-            Left e -> do
+            Right (Left e) -> do
                 let why = Failure (Text.pack (show e))
                 say (Acted (UpDown.Failed act e))
                 note status (Text.pack (show e))
@@ -2219,6 +2277,34 @@ standby ctx dir =
                 waitStability dir Stable (mapMaybe (`Map.lookup` underStatuses u) watched)
                 broken <- readTVar (underFailed u)
                 if any (`Set.member` broken) watched then retry else pure Elapsed
+
+{- | Run this node's action with its names to itself ("Salmon.Op.Exclusive"),
+or say why the wait for them ended first: an instruction, or the supervisor
+stopping. The action is told whether it had to wait.
+
+A node with a watchdog is touched while it waits: the one that has the name is
+the one to report, if it is silent.
+-}
+exclusively :: Ctx ext -> (Bool -> IO a) -> IO (Either Wake a)
+exclusively ctx act
+    | Set.null (ctxNames ctx) = Right <$> act False
+    | otherwise = go False
+  where
+    go before = do
+        timer <- traverse (\w -> napTimer (Micros (unMicros w `div` 2))) (supWatchdog (ctxPolicy ctx))
+        got <-
+            Exclusive.holdingUnless
+                (halting HeedHalt ctx (listen ctx (maybe retry over timer)))
+                (\line -> unless before (note (ctxStatus ctx) line >> NodeLog.say (ctxRef ctx) line))
+                (ctxAct ctx).shorthand
+                (ctxNames ctx)
+                (act . (before ||))
+        case got of
+            Left Elapsed -> touch (ctxStatus ctx) >> go True
+            _ -> pure got
+    over timer = do
+        up <- readTVar timer
+        if up then pure Elapsed else retry
 
 {- | 'registerDelay', run on a short-lived thread of its own rather than on
 the machine's.

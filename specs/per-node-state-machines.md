@@ -828,7 +828,16 @@ Two better answers, both already available:
 Recommend the edge now and the primitive later, with retries as the safety net
 rather than the design.
 
-**(ii) Bounding primitives, later.** Some resources are genuinely exclusive
+**Decided with the primitive (2026-12-31): the batches keep the edge.** It is
+not a special case of the name after all: it says *removals first*, and a name
+has no order. With the edge there, a name on the two batches would add nothing
+within one graph. What a name would add is for the graphs without
+`batchPackages`, whose `deb` nodes run one `apt-get` each at the same time under
+`serve`. Giving `deb` and `debs` a name changes what every existing package
+declaration renders, so that is a question for the owner, not part of this.
+
+**(ii) Bounding primitives** (*done*, `Salmon.Op.Exclusive`; the decisions are
+below). Some resources are genuinely exclusive
 and cannot be collected away: the `dpkg` lock, a single-writer migration, a
 shared build directory. Those want an explicit primitive — a named bounded
 resource a node declares it needs, with the control process holding the
@@ -839,6 +848,46 @@ see once real graphs have run under this model.
 The ordering matters: a global concurrency cap is the easy answer and the
 wrong one, since it slows every unrelated node in the graph in order to
 protect one contended resource.
+
+### The shape of the primitive (2026-12-31)
+
+A node says `exclusive ["dpkg"]` on its `dynamics`. Of the nodes that say one
+name, one acts at a time.
+
+- **On `dynamics`, by value.** Like `Supervision`: no new field, and nothing for
+  the nodes with no opinion. The names are part of the representative, so when
+  two declarations of one node differ in them, the lost one is reported as a
+  conflict and not silently unprotected.
+- **One holder, not a count.** Every case named above is a lock. "At most three
+  at once" is a width, and has `ConcurrencyLimit`.
+- **All names at once.** A node takes all of its names in one STM transaction,
+  or none. So nobody holds one while waiting for another, and there is no order
+  of names to agree on. The price: no queue, so a node that wants several can be
+  passed over by nodes that want one of them. A pass ends all the same, since
+  each node acts once.
+- **Neighbours, then names, then a place of the global limit.** A node waiting for
+  its neighbours has no name (R6); one waiting for a name has no place, so it
+  slows nobody; one with a place waits for nothing.
+- **In a pass, the names cover the gate, the `check` and the action, up and down.**
+  Deciding and acting are one step, so a node that waited behind another sees
+  what the other did, and a maintenance window that closed meanwhile. The price:
+  nodes of one name are also checked one after the other.
+- **While tending, they cover `up`, `down` and a re-apply, not the check.** Checks
+  come back for ever, and would each wait as long as the longest `up`. What the
+  wait must not outlast is asked again after it: the maintenance windows.
+- **The wait is like the others of a machine.** An instruction or a stop ends it,
+  a `Force` is not forgotten by it, and it is not silence to the watchdog.
+- **Not for a held action** (`managed`). It *is* the effect while it runs, and would
+  keep the name for ever.
+- **One table per process.** The things named are the machine's, so a pass, the
+  tending and a second loop in the process share it. Other processes are not in it.
+- **The sequential driver reads no name**, having one node at a time. So a graph run
+  inside an `up` (`Deferred`, any nested `upTree`) can't lock itself out; and the
+  outer node has to declare what its sub-graph needs.
+- **A batch inherits.** `Rewrite.introduce` adds the names of the members to the node
+  that stands in for them.
+- **A waiting node says so once**: "waiting for dpkg (debs has it)", as a line of its
+  own (`NodeLog`), and in its status while tended. No new report.
 
 ## What this removes
 

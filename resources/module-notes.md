@@ -7792,6 +7792,29 @@ monoidal no-op used so dependency-free ops still typecheck uniformly.
     `loadingUnit`); user scope in `SystemdSpec` and `QuadletUserSpec` ("several ..."); system scope in a VM with
     `salmon-sites`, 100 and 300 containers, upgrade, kill halfway, a dying container (`resources/service-scale.md`).
     **Not run:** a long `run serve` with tending, timers and jobs beside many services, another systemd than 259.
+- **`Op/Exclusive.hs`** (feature f4eb10cc): names that one node at a time has, `exclusive ["dpkg"]` on `dynamics`. The
+  decisions and their reasons are in `specs/per-node-state-machines.md`, "The shape of the primitive". What not to undo:
+  - **All names in one transaction** (`takeAll`). One after the other, two nodes with the same two names wait for each other.
+  - **Names outside the slot** (`walkConcurrent`): the other way round, waiting nodes fill `--max-concurrency`, and a
+    holder that stood `aside` could wait for a slot that only waiters of its name have.
+  - **`exclusively` in `Upkeep` is raced against the mailbox and the halt**: `stopUpkeep` waits for every one-shot machine, so
+    a wait that ignored the halt would hold up every command by the length of somebody's `up`.
+  - **`exclusively` comes after `holdSiblings`**: a guarded node that had the name while it waited for its siblings could wait
+    for one that waits for the name.
+  - The windows are asked again after a wait in `Upkeep` (`oneShot`); in a pass the gate is inside the names already. The
+    preconditions of a guarded node need nothing: its `up` asks them itself.
+  - `startUpkeepCarrying` evaluates a machine's `Under` before the thread starts. With one more field in `Ctx`, doing it on
+    the machine's thread went over its first 1 KiB stack chunk, and every node with a dependency kept 32 KiB for good
+    (1500 of 3000 in `UpkeepRetentionSpec`, which found it; master has none).
+  - The table is a process-wide `TVar`, like `aptIndexRefreshed`. Every release wakes every waiter: for hundreds of nodes
+    that share a name, a batch.
+  - Under `serve` the one-shot machines stand down before a pass, so a pass and the tending rarely meet; two loops in one
+    process do.
+  - **No builtin declares a name.** `batchPackages` keeps its edge (an order), and `deb`/`debs` render what they did.
+  - **Run:** Layer 0 only, in-process, with `up`s that touch nothing: `Test/ConcurrentSpec.hs` (passes, random graphs of
+    `GraphFixture`), `Test/ExclusiveSpec.hs` (tending), one case each in `ServeSpec` and `RewriteSpec`. **Not run:** a real
+    contended lock (`apt-get`), many hundreds of nodes on one name, a nested concurrent pass (there is none; it would wait
+    for its own outer node).
 - **`Builtin/CommandLine.hs`** wires all of the above into the CLI every salmon binary shares:
   `execCommandOrSeed` implements the two-phase protocol described below.
 - **`Op/Configure.hs`**: `Configure m seed a = Configure { gen :: seed -> m a }` — deliberately

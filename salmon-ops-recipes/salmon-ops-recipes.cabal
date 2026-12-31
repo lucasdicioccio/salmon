@@ -481,6 +481,7 @@ test-suite salmon-ops-recipes-test
                     , Test.UiTailTemplateSpec
                     , Test.UpDownTextSpec
                     , Test.UpTreeSpec
+                    , Test.ExclusiveSpec
                     , Test.UpkeepSpec
                     , Test.UpkeepRetentionSpec
                     , Test.WindowSpec
