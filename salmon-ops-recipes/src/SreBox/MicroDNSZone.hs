@@ -194,6 +194,7 @@ setupOf s =
         , microdns_setup_localKeyPath = Certs.keyPath (apiKey s)
         , microdns_setup_localSecretPath = secretPath s
         , microdns_setup_zoneFileContents = renderZone s
+        , microdns_setup_dnsBindAddress = Nothing -- set by 'unitOptions'
         }
 
 apiKey :: ZoneSpec -> Certs.Key

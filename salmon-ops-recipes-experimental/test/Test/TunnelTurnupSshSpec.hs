@@ -428,7 +428,7 @@ tunnelFile env microdns known signing =
         , "  \"domain\": \"" <> domain <> "\","
         , "  \"acme\": {\"directory\": \"https://acmeshim/\", \"email\": \"ops@" <> domain <> "\"},"
         , "  \"edge\": {\"ssh\": {\"host\": \"" <> env.envEdgeIp <> "\", \"user\": \"salmon\", \"identity\": \"id\", \"known_hosts\": \"" <> known <> "\"},"
-        , "           \"state_dir\": \"" <> stateDir <> "\", \"microdns_upload\": \"" <> microdns <> "\"},"
+        , "           \"state_dir\": \"" <> stateDir <> "\", \"microdns_upload\": \"" <> microdns <> "\", \"microdns_tcp\": true},"
         , "  \"subnet\": \"10.77.0.0/24\","
         , "  \"kits_dir\": \"kits\","
         , "  \"hosts_dir\": \"hosts\","

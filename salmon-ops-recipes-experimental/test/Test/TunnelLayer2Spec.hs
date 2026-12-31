@@ -907,7 +907,7 @@ turnupFile edgeIp extra peers =
         , "  \"name\": \"tun\","
         , "  \"domain\": \"" <> domain <> "\","
         , "  \"acme\": {\"directory\": \"https://acmeshim/\", \"email\": \"ops@" <> domain <> "\", \"renew_days\": 1},"
-        , "  \"edge\": {\"ssh\": {\"host\": \"" <> edgeIp <> "\", \"user\": \"root\"}, \"state_dir\": \"" <> stateDir <> "\", \"microdns_upload\": \"microdns\"},"
+        , "  \"edge\": {\"ssh\": {\"host\": \"" <> edgeIp <> "\", \"user\": \"root\"}, \"state_dir\": \"" <> stateDir <> "\", \"microdns_upload\": \"microdns\", \"microdns_tcp\": true},"
         , "  \"subnet\": \"10.77.0.0/24\","
         , "  \"kits_dir\": \"kits\","
         ]

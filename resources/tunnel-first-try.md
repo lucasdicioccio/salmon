@@ -243,6 +243,8 @@ file's directory.
 - Defaults written out by `config`: `subnet` `10.77.0.0/24`, `edge.address` `10.77.0.1`,
   `edge.wg_port` 51820, `edge.wg_iface` `wg-tun`, `kits_dir` `kits`, `hosts_dir` `hosts`,
   `keepalive_seconds` 25, `edge.microdns_web_port` 8053, ssh `port` 22.
+- `"microdns_tcp": true` in `edge` makes microdns answer DNS over TCP too. It needs a microdns that knows
+  `--dnsTcp`, newer than the commit of section 2.2; leave it out here.
 - The route's `port` is the port the edge dials on the kit's tunnel address. The kit forwards it to
   `127.0.0.1:8080` on the laptop. Add `"local_port": N` to forward it to another local port.
 - A route may say `"probe": true`. The turnup then ends by waiting for `https://hello.tun.example.com/`

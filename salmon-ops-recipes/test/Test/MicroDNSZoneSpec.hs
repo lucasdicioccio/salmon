@@ -5,7 +5,7 @@
 -}
 module Test.MicroDNSZoneSpec (tests) where
 
-import Data.Aeson (decode, encode)
+import Data.Aeson (Value, decode, encode)
 import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import qualified Data.Text as Text
@@ -39,7 +39,7 @@ spec =
         }
 
 setup :: MicroDNSSetup
-setup = MicroDNSSetup "bin" "lab.example.org." 65432 "pem" "key" "secret" "zone"
+setup = MicroDNSSetup "bin" "lab.example.org." 65432 "pem" "key" "secret" "zone" Nothing
 
 udp53 :: Ufw.Allow
 udp53 = Ufw.Allow "192.0.2.10" 53 Ufw.Udp "salmon microdns lab.example.org"
@@ -105,6 +105,22 @@ tests =
                 , "WantedBy=multi-user.target"
                 ]
                 (unitLines defaultUnitOptions)
+        , testCase "the setup's bind address: one flag, before the unit options' own; --dnsTcp only when asked" $ do
+            let execOf opts s = Text.unwords [l | l <- Text.lines (Systemd.render_config (unitConfig opts s)), "ExecStart=" `Text.isPrefixOf` l]
+                plain = execOf defaultUnitOptions setup
+                bound = setup{microdns_setup_dnsBindAddress = Just "192.0.2.10"}
+                other = defaultUnitOptions{unit_dns_bind_address = Just "192.0.2.20"}
+            assertEqual "from the setup" (plain <> " --dnsBindAddress 192.0.2.10") (execOf defaultUnitOptions bound)
+            assertEqual "from the unit options" (plain <> " --dnsBindAddress 192.0.2.20") (execOf other setup)
+            assertEqual "both: the setup's" (plain <> " --dnsBindAddress 192.0.2.10") (execOf other bound)
+            assertEqual "TCP" (plain <> " --dnsBindAddress 192.0.2.10 --dnsTcp") (execOf defaultUnitOptions{unit_dns_tcp = True} bound)
+        , testCase "the setup's JSON: unset, the keys from before the field; an old directive parses; a set one round-trips" $ do
+            let old = "{\"microdns_setup_apex\":\"lab.example.org.\",\"microdns_setup_localBinPath\":\"bin\",\"microdns_setup_localKeyPath\":\"key\",\"microdns_setup_localPemPath\":\"pem\",\"microdns_setup_localSecretPath\":\"secret\",\"microdns_setup_portnum\":65432,\"microdns_setup_zoneFileContents\":\"zone\"}"
+                bound = setup{microdns_setup_dnsBindAddress = Just "192.0.2.10"}
+                rendered = fmap (\s -> (Systemd.render_config (unitConfig defaultUnitOptions s), encode s))
+            assertEqual "written" (decode old :: Maybe Value) (decode (encode setup))
+            assertEqual "read" (rendered (Just setup)) (rendered (decode old))
+            assertEqual "round trip" (rendered (Just bound)) (rendered (decode (encode bound)))
         , testProperty "microdns's unit file is written after what it watches, whatever the options, and a second identical apply restarts nothing" $
             forAll ((,,) <$> elements [False, True] <*> elements [False, True] <*> elements [False, True]) $ \(zoned, before, fresh) ->
                 let opts =

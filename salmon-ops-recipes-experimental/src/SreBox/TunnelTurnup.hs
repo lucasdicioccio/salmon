@@ -528,6 +528,9 @@ data EdgeDecl = EdgeDecl
     -- @~\/tmp\/microdns@ before the edge call, and the edge installs
     -- under its state directory ('Edge.microdnsInstallPath'). Unset, the
     -- binary must already be at 'edgeMicrodnsBin', as before.
+    , edgeMicrodnsTcp :: Bool
+    -- ^ DNS over TCP too ('Edge.edge_microdns_tcp'); it needs a microdns that
+    -- knows @--dnsTcp@. Unset, UDP only, and not written out.
     }
     deriving (Eq, Show)
 
@@ -675,7 +678,7 @@ instance ToJSON AcmeDecl where
 
 instance FromJSON EdgeDecl where
     parseJSON =
-        objectOf "edge" ["ssh", "gcp", "public_address", "wg_port", "address", "wg_iface", "state_dir", "microdns_bin", "microdns_upload", "microdns_web_port", "endpoint_name"] $ \o -> do
+        objectOf "edge" ["ssh", "gcp", "public_address", "wg_port", "address", "wg_iface", "state_dir", "microdns_bin", "microdns_upload", "microdns_web_port", "microdns_tcp", "endpoint_name"] $ \o -> do
             ssh <- o .:? "ssh" :: Parser (Maybe Value)
             gcp <- o .:? "gcp" :: Parser (Maybe Value)
             reach <- case (ssh, gcp) of
@@ -698,6 +701,7 @@ instance FromJSON EdgeDecl where
                 <*> o .:? "microdns_web_port" .!= 8053
                 <*> o .:? "endpoint_name"
                 <*> pure upload
+                <*> o .:? "microdns_tcp" .!= False
 
 instance ToJSON EdgeDecl where
     toJSON e =
@@ -713,6 +717,7 @@ instance ToJSON EdgeDecl where
             , -- with an upload, the binary is the edge's own copy: microdns_bin is not used
               if isJust e.edgeMicrodnsUpload then Nothing else always "microdns_bin" e.edgeMicrodnsBin
             , whenSet "microdns_upload" e.edgeMicrodnsUpload
+            , whenSet "microdns_tcp" (if e.edgeMicrodnsTcp then Just True else Nothing)
             , always "microdns_web_port" e.edgeMicrodnsWebPort
             , whenSet "endpoint_name" e.edgeEndpointName
             ]
@@ -914,6 +919,7 @@ edgeSpecOf t kitKeys =
             Just _ -> Edge.microdnsInstallPath base
         , edge_microdns_upload = microdnsRemotePath <$ e.edgeMicrodnsUpload
         , edge_microdns_web_port = e.edgeMicrodnsWebPort
+        , edge_microdns_tcp = if e.edgeMicrodnsTcp then Just True else Nothing
         , edge_acme_directory = t.tunnelAcme.acmeDirectory
         , edge_acme_renew_days = t.tunnelAcme.acmeRenewDays
         , edge_spokes = spoke <$> t.tunnelPeers

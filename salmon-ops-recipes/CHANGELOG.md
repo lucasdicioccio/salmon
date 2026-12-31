@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+* `SreBox.MicroDNS`: `MicroDNSConfig` and `MicroDNSSetup` gained the address DNS is served on (`microdns_cfg_dnsBindAddress`,
+  `microdns_setup_dnsBindAddress`), so a caller of `setupDNS` can set it, for a host where another resolver holds port 53 on
+  loopback. **Breaking for code that builds either record: add the field, `Nothing` for what it was.** `Nothing` renders the
+  same unit file and JSON, and a directive from before the field still parses.
+* `SreBox.MicroDNS.UnitOptions` gained `unit_dns_tcp` (`--dnsTcp`), off by default: microdns `main` serves DNS over TCP only
+  when asked since its PR #12. An older microdns does not start with the flag.
 * `SreBox.WireGuardMesh`, `SreBox.WireGuardVpn.serverVpn`: under `run serve` an interface that was re-created gets its private key and
   port back. **`run up` no longer runs `wg set` for them when both are in place** (`WireGuard.server`'s new `check`, `salmon-ops`).
 * **`SreBox.LlmServer`: a key file emptied after `run up` no longer opens the server at its next start.** The service looks at the file

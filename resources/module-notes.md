@@ -12182,6 +12182,25 @@ so dicioccio.fr kept serving the old Let's Encrypt cert. Its unit now watches ev
 fallback (or last-resort) pair, keyed. A renewal restarts the one process serving every site (a short outage for all of
 them). Run: deployed to the box (2026-11-12); dicioccio.fr then served the renewed cert.
 
+**The DNS address and DNS over TCP (feature `aae6df06`).** microdns binds every address by default. Next to BIND on
+`127.0.0.1:53` its UDP socket could coexist, but the TCP listener of its `main` could not, and it stopped starting after an
+upgrade. So microdns made TCP opt-in (`--dnsTcp`, its PR #12), and here:
+- `microdns_cfg_dnsBindAddress` (for `setupDNS`) goes into `microdns_setup_dnsBindAddress`, which goes before
+  `unit_dns_bind_address`: one `--dnsBindAddress`, never two. Unset, neither the unit file nor the setup's JSON changes, and a
+  directive from before the field parses.
+- `unit_dns_tcp` renders `--dnsTcp`. **A microdns that does not know the flag exits at start**: update the
+  binary first. Without it a truncated UDP answer cannot be asked again over TCP.
+- `SreBox.MicroDNSZone` does not set `unit_dns_tcp`: with a microdns that has the flag, its zone is served over UDP only,
+  though its ufw rules still allow tcp/53.
+
+The tunnel edge has the same switch, `edge.microdns_tcp` in the turnup file and `edge_microdns_tcp` in the edge directive, not
+written when unset. The five suites that start pebble 2.10.3 turn TCP on, since it asks for some TXT over TCP. The cases of
+`Test.AcmeMicrodnsSpec` run one at a time now: several post at the same name, where microdns keeps the last value, and side by
+side they failed each other (seen with `-j4`).
+**Run (2026-12-31)**, on the author's workstation, microdns built from its PR #12's branch: the whole experimental suite, all five
+pebble suites included, with the host-built Rust kit. **Not run:** `setupDNS` against a machine, and the unit with
+`--dnsBindAddress` or `--dnsTcp` on a public one; both are pinned as text (`Test.MicroDNSZoneSpec`).
+
 ## `SreBox.MicroDNSZone`, `salmon-microdns-zone` and `Nodes.Ufw`: a delegated zone on a public machine (feature `32d0003f`)
 
 `salmon-microdns-zone config zone --domain D --nameserver NS --address IP --microdns-bin PATH [--ufw]`, then `run up`
@@ -14110,7 +14129,7 @@ never pulls):
 
 ```sh
 podman pull ghcr.io/letsencrypt/pebble:2.10.3
-git clone https://github.com/lucasdicioccio/microdns && (cd microdns && git checkout 7ecd5d8 && cabal build exe:microdns)
+git clone https://github.com/lucasdicioccio/microdns && (cd microdns && cabal build exe:microdns)
 SALMON_TEST_MICRODNS="$(cd microdns && cabal list-bin microdns)" \
   cabal test --project-file=cabal.perso.project salmon-ops-recipes-experimental --test-options='-p ACME'
 ```
@@ -14124,7 +14143,8 @@ microdns answered over TCP (microdns `main` since `7ecd5d8`, its PR #10; no tag 
 0.3.0.0 is UDP only). Since 2026-12-15 (feature 4afb5708) the five suites that start pebble
 (`Test.AcmeMicrodnsSpec`, `Test.TunnelLayer2Spec`, `Test.TunnelKitJoinEdgeSpec`,
 `Test.TunnelHostFollowRealEdgeSpec`, `Test.TunnelTurnupSshSpec`) use 2.10.3, and the microdns they
-are given must be that `main` (what `SreBox.CabalBuilding.microDNS` builds); with 0.3.0.0 two of
+are given must be `main` (what `SreBox.CabalBuilding.microDNS` builds), since feature `aae6df06` at its PR #12 or later:
+they turn TCP on, with `--dnsTcp` or `edge.microdns_tcp`, which an older one refuses. With 0.3.0.0 two of
 `Test.AcmeMicrodnsSpec`'s five cases fail with "connection refused" on the DNS port. Run for that
 move on the author's workstation (podman, pebble 2.10.3 already pulled, microdns `7ecd5d8` built
 into a temporary directory, `salmon-tunnel` from the branch, the Rust kit host-built): the ACME
