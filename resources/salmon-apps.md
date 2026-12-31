@@ -939,6 +939,11 @@ salmon-cloudrun config --file turnup.json | salmon-cloudrun run tree
 salmon-cloudrun config --file turnup.json | salmon-cloudrun run up
 ```
 
+A service whose last deploy failed is deployed again by the next `run up`,
+once per pass. On a first `run up` this can happen when Cloud Run does not see
+yet that the account may read a secret: run it again. Services that mount
+secrets as files need gcloud 490.0.0 or newer.
+
 **Run:** once against a real project, without the load balancer
 (`Test.GcpLive`, opt-in, 2026-12-22; the steps are in the
 [playbook](gcp-toy-validation.md)). The parser, the refusals, the folded graph

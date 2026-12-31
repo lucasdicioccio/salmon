@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+* `salmon-cloudrun`, `salmon-gcp-toy`: `run up` notices that a service's last deploy failed and deploys it again, once per pass. A service
+  with secret volumes that nothing mounts is deployed once more, which removes them. Needs gcloud 490.0.0 or newer for a service
+  that mounts secrets as files. On a first `run up`, a service refused a secret whose access was granted just before needs a second
+  `run up`; it was tried again for 50 seconds before (`Gcp.CloudRun`, `salmon-ops`).
 * `salmon-minimal-image config plain` (new): an image of `salmon-init`, a configuration for it and programs, and nothing else.
   `salmon-machine config program --file` also takes an image's whole declaration, not only its `decl_spec`.
 * `salmon-mail-server config stack --file FILE` (new): the mail server, a database and a program that uses both (`SreBox.MailStack`).

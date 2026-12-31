@@ -8774,6 +8774,51 @@ unreadable listing is `Undetermined`, on which both throw. Only entries whose `m
 count. Layer 0 only (`Test/GcpSpec.hs`, "CloudRun options", on JSON written from the API's resource shape, not
 captured); `salmon-cloudrun` is the one caller.
 
+**`Gcp.CloudRun`: a failed deploy, retries, and leftover secret volumes** (feature b1ced1e5, reported by a user of the
+node). Three things that were wrong, and what is load-bearing now:
+- **The last deploy is part of the `check`** (`interpretRollout`). Cloud Run takes a new template first and starts its
+  revision after, so the template alone said "in place" after a deploy whose container never started. The order is
+  gcloud's own (`api_lib/run/condition.py` in 596.0.2): `status.observedGeneration` other than `metadata.generation` is
+  `Unknown`, then the `Ready` condition (`Unknown` is in progress, `False` is a `Failure`), then `latestCreatedRevisionName`
+  against `latestReadyRevisionName`. Anything missing claims nothing: the verdict is the one there was before. Differences
+  from the declaration are still a `Failure` while a deploy is going. The failure carries the condition's `reason`, documented
+  as "One-word CamelCase", and only when it is one; **never the `message`**, free text that can quote a command line or a
+  probe. The traffic is not read: a split that names a revision stays through later deploys, so a check on it would ask for a
+  deploy for ever; a service pinned to an old revision is `Success` when its newest one is ready.
+- **A deploy is retried only while the Run API itself is not usable** (`apiNotReady` on gcloud's stderr: the "has not been
+  used in project ... or it is disabled" message naming `run.googleapis.com`, or a `run.*` permission denied "(or it may not
+  exist)"), never once gcloud speaks of a revision: `Core.retryingIO` retried on anything, and a container that could not start
+  made six revisions. `Core.retryingWhen` is the general form. The ownership listing, which comes first, is inside the retry
+  (`ApiNotReady`); it used to fail the node at once on a fresh API. **No longer waited for**: a grant or an account made seconds
+  before (a secret's `secretAccessor`, say), whose refusal comes through a revision; the next pass sees the failure and deploys
+  again. `CloudDns` and `Storage` keep `retryingIO`: a failed create there leaves nothing behind and costs only the 50 s, a
+  bucket binding also waits for a new account, and their API's words were never captured.
+- **`RunDeployRemounting`**: gcloud 596.0.2 leaves the secret volumes that a `--set-secrets` deploy replaces.
+  `SecretVolumeChanges.Adjust` (`command_lib/run/config_changes.py`) means to prune them, but takes the only container, when it
+  has no name, for another one, and spares what it mounted. So one old set stays, naming an old secret version. The node
+  reads where secrets are mounted (`secretMountPaths`: the only container, or the one with a port, as gcloud picks) and
+  passes these paths to `--remove-volume-mount`, which gcloud applies before the secrets. Nothing is lost by it:
+  `--set-secrets` is documented as "All existing secrets will be removed first". Not `--clear-volume-mounts --clear-volumes`,
+  which works too and drops volumes added by hand. The flag is GA since gcloud 490.0.0; an older one refuses it. With no
+  secret mounted yet, or no `croSecrets`, the argv is what it was. The check names volumes nothing mounts
+  (`unmountedSecretVolumes`) **only when the declaration has `croSecrets`**: without `--set-secrets` a deploy would not
+  remove them and the check would ask again on every pass. For the same reason a declaration that drops its last secret
+  leaves its mounts as they are, as before.
+
+What was run: Layer 0 (`Test/CloudRunRolloutSpec.hs`: one real describe with leftovers, names replaced; the rest written from
+the API's reference); the built `salmon-cloudrun` with a stand-in for gcloud (`Test/CloudrunRunSpec.hs`); and, by hand on
+2027-01-01, the real gcloud 596.0.2 with no account against a small stand-in for the API: eleven deploys (as before, with the
+mounts taken off, twice in a row, a moved mount, a variable only, a sidecar, a path that is not there) and the texts it
+prints for a disabled API, a denied permission and a failed revision, which the tests use. Taking out each of 22
+protections in turn made 1 to 8 of the 74 matching tests fail. **Not run on Google**: the status of
+a real failed deploy, and a real deploy with `--remove-volume-mount`. Read for it:
+[`namespaces.services`](https://docs.cloud.google.com/run/docs/reference/rest/v1/namespaces.services),
+[`Condition`](https://docs.cloud.google.com/run/docs/reference/rest/v1/Condition),
+[`gcloud run deploy`](https://docs.cloud.google.com/sdk/gcloud/reference/run/deploy),
+[rollbacks and traffic](https://docs.cloud.google.com/run/docs/rollouts-rollbacks-traffic-migration),
+[troubleshooting](https://docs.cloud.google.com/run/docs/troubleshooting) and the
+[gcloud release notes](https://docs.cloud.google.com/sdk/docs/release-notes).
+
 `Gcp.Compute.Instance` carries `instanceScopes :: AccessScopes`: `DefaultScopes` passes nothing (the command, `ref`,
 `help` and empty `notes` every instance had), `DeclaredScopes` is `--scopes` with the scopes as written (gcloud aliases
 or full URIs; `[]` is `--no-scopes`) and a `scopes: ...` note. Load-bearing: **scopes are create-time only and the node
