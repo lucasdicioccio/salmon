@@ -7,6 +7,12 @@
   waiting node takes no place of `--max-concurrency`, and says once what it waits for and who has it. Nothing changes for a node that
   declares no name, and no builtin declares one. For who builds on the library: `Rewrite.introduce` is now for `Extension` only (it gives
   a batch the names of its members), and `Concurrent.downDagConcurrent` also asks for `dynamics`.
+* `Keys.signHostKey` (new): a certificate for an ssh **host** key, from its public half, signed again when the host key, the CA or the
+  names change or when it runs out. `Keys.Certificate` (new): OpenSSH public keys and certificates read as data.
+* `Salmon.Builtin.Nodes.SshHostCertificate` (new): a host's key read over another channel, its certificate installed over a connection
+  that accepts that key only, and ssh options that trust an `@cert-authority` line and nothing else.
+* `Gcp.SshAccess.readGuestHostKey` (new): the host key a GCE instance published in its guest attributes. Never run against GCP.
+  `SshAccessCommand` and `Keys.Report` have a new constructor each. No existing declaration renders anything else.
 * **`run serve --journal FILE`: what is declared survives a restart** (`Salmon.Actions.Serve.Journal`, new). Off without the option,
   and then nothing changes. Every declaration, typed or fetched, is in the file before anything acts on it; the next start declares
   them again, finishes a teardown that was cut short, and, with `--follow`, takes down what a document lost while the loop was not

@@ -206,6 +206,50 @@ This avoids Cloud Identity Admin SDK complexity and is self-contained within a p
 
 Use `gcloud compute ssh`. This is the simplest but loses the SSH-CA model.
 
+### The other direction: which host is this (feature `c2d6eac7`, 2026-12-31)
+
+The CA above says who the user is. Which machine answers was, and by default still is, taken on sight
+(`StrictHostKeyChecking=accept-new`), so the first connection to a new VM could be to an impostor. It carries the binary and the
+directive. `vmp_hostTrust = TrustHostCertificates ...` in `SreBox.Gcp.VmProvision` closes that; `AcceptNewHostKey` is the default behaviour.
+
+1. The instance is created with `enable-guest-attributes=TRUE`. It makes its host keys at its first boot, as always, and Google's guest
+   environment writes the **public** ones to its guest attributes.
+2. salmon reads them with `gcloud compute instances get-guest-attributes`: from Google over TLS, for that project, zone and name. The
+   network between here and the VM has no say in it.
+3. `Keys.signHostKey` signs the key here. The principal is the instance's internal DNS name (`NAME.ZONE.c.PROJECT.internal`).
+4. The certificate goes to the VM over a connection that accepts that one key, and sshd is told to serve it.
+5. From then on every connection trusts an `@cert-authority NAME CA` line, strictly, under `HostKeyAlias=NAME`.
+
+**Who can read what.**
+
+| Thing | Where it is | Who can read it |
+|---|---|---|
+| CA private key | the commanding machine | whoever could before; it is never sent |
+| Host private key | the VM, made there | root on the VM; it never leaves |
+| CA public key | project metadata | everybody who may read the project, every process on its VMs; public by nature |
+| Host public key | guest attributes | who may read guest attributes, every process on that VM; public by nature |
+| Host certificate | the VM, the commanding machine | everybody who connects; of no use without the host's private key |
+
+What was turned down: making the host key here and passing it in metadata or in a start-up script. Both are readable by everybody who may
+describe the instance and by every process on it, for as long as the instance lives, and a key read there makes the impostor.
+
+**Who can still lie.** A process on the VM may write guest attributes, any user's; with a place on the network as well it could pass for the
+VM the next time the key is read. Whoever may set the instance's metadata owns it anyway.
+
+**The cases.**
+
+- *Address reuse*: the address is not a principal. Another machine at the address has a certificate for its own name, or none.
+- *A VM made again under its name*: its key differs from the one here, which the node's check notices; it is signed again. The old VM's
+  certificate stays good until it expires for who kept that VM's private key. Nothing is revoked: hence 30 days.
+- *Renewal*: `run up`, or `run serve` by itself, signs again in the last 10 days. A certificate that ran out locks nobody out, since the
+  next `run up` starts from the API again.
+- *A VM that exists already*: the guest publishes its keys at its first boot only, so the reading fails, and says so. Give the public key in
+  a file instead (`HostPublicKeyFile`), after comparing its fingerprint with the serial console's.
+- *Another CA*: the known-hosts line, the certificate and the installation are done again.
+
+What was run: everything but the two sides of Google's API, against a real sshd (`Test.SshHostCertificateSpec`). Not done: `edge.gcp` of the
+tunnel turnup, whose later connections use a known-hosts file of their own.
+
 ### Recommendation
 
 Start with **Option B** (metadata SSH-CA) for a self-contained Salmon setup. Migrate to **Option A** once organization-wide trust and Cloud Identity admin automation are in place.

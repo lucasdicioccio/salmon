@@ -13,6 +13,12 @@ module Salmon.Builtin.Nodes.Gcp.SshAccess (
     SshUnreachable (..),
     MetadataSshCa (..),
     installMetadataCaKey,
+
+    -- * A new instance's host key, through GCP's API
+    GuestHostKey (..),
+    readGuestHostKey,
+    interpretGuestHostKeys,
+    guestAttributesMetadata,
     Report (..),
     SshAccessCommand (..),
     sshAccessCommand,
@@ -21,6 +27,11 @@ module Salmon.Builtin.Nodes.Gcp.SshAccess (
 import Control.Concurrent (threadDelay)
 import Control.Exception (Exception, throwIO)
 import Control.Monad (void, when)
+import qualified Data.Aeson as Aeson
+import qualified Data.Aeson.KeyMap as KeyMap
+import Data.ByteString (ByteString)
+import Data.Foldable (toList)
+import Data.Maybe (listToMaybe)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import GHC.IO.Exception (ExitCode (..))
@@ -33,7 +44,8 @@ import Salmon.Actions.UpDown (CheckResult (..))
 import Salmon.Builtin.Extension
 import Salmon.Builtin.Nodes.Binary (Binary, Command (..), withBinary)
 import qualified Salmon.Builtin.Nodes.Binary as Binary
-import Salmon.Builtin.Nodes.Gcp.Core (Project (..), gcloudProc, withProject)
+import Salmon.Builtin.Nodes.Gcp.Core (Project (..), Zone (..), errorLine, gcloudProc, withProject, withZone)
+import Salmon.Builtin.Nodes.Keys.Certificate (PublicKey, hostKeyTypes, parsePublicKey)
 import qualified Salmon.Builtin.Nodes.Ssh as Ssh
 import Salmon.Op.Ref
 import Salmon.Op.Track
@@ -225,8 +237,68 @@ installMetadataCaKey r gcloudTrack cfg =
 
 -------------------------------------------------------------------------------
 
+{- | An instance whose host key is wanted.
+
+The guest makes its host keys at its first boot, and the private halves never
+leave it. On an instance created with 'guestAttributesMetadata', Google's
+guest agent (or cloud-init, which does the same on GCE) then writes the
+/public/ halves to the instance's guest attributes, under @hostkeys\/@, and
+anybody with @compute.instances.getGuestAttributes@ reads them from the API,
+over TLS and for that instance by project, zone and name: no part of the
+network between here and the instance is believed. It is what @gcloud compute
+ssh@ itself uses.
+
+Who could lie: a process on the instance (any user there may write guest
+attributes) and whoever controls the project. Neither is the impostor on the
+network this is about, and the second owns the machine anyway.
+-}
+data GuestHostKey = GuestHostKey
+    { guestProject :: Project
+    , guestZone :: Zone
+    , guestInstance :: Text
+    }
+    deriving (Eq, Show)
+
+-- | The instance metadata that has the guest publish its host keys. Only a
+-- first boot does it: set on an existing instance, it brings nothing.
+guestAttributesMetadata :: (Text, Text)
+guestAttributesMetadata = ("enable-guest-attributes", "TRUE")
+
+-- | The instance's host key, of the first of 'hostKeyTypes' it has.
+readGuestHostKey :: GuestHostKey -> IO (Either Text PublicKey)
+readGuestHostKey g = do
+    (code, out, err) <- readCreateProcessWithExitCode (prepare sshAccessCommand (GetGuestHostKeys g)) ""
+    pure $ case code of
+        ExitSuccess -> interpretGuestHostKeys out
+        ExitFailure _ ->
+            Left ("gcloud could not read them" <> errorLine err <> " (an instance created without " <> fst guestAttributesMetadata <> " never publishes its host keys)")
+
+{- | The key in what @get-guest-attributes --format=json@ prints: a list of
+@{"namespace", "key", "value"}@, the key being the ssh key type and the value
+its base64. The API's own shape (the list under @queryValue.items@) is read
+too. An entry that is not a whole key of the type it claims is a refusal, not
+a reason to take the next one.
+-}
+interpretGuestHostKeys :: ByteString -> Either Text PublicKey
+interpretGuestHostKeys out = do
+    items <- maybe (Left "gcloud's answer is not the JSON expected") Right (Aeson.decodeStrict out >>= entries)
+    case listToMaybe [ty <> " " <> v | ty <- hostKeyTypes, (k, v) <- items, k == ty] of
+        Nothing -> Left "the instance has published no host key yet"
+        Just line -> parsePublicKey line
+  where
+    entries (Aeson.Array xs) = Just [(k, v) | Aeson.Object o <- toList xs, text "namespace" o == Just "hostkeys", Just k <- [text "key" o], Just v <- [text "value" o]]
+    entries (Aeson.Object o)
+        | Just (Aeson.Object q) <- KeyMap.lookup "queryValue" o = KeyMap.lookup "items" q >>= entries
+    entries _ = Nothing
+    text k o = case KeyMap.lookup k o of
+        Just (Aeson.String t) -> Just (Text.strip t)
+        _ -> Nothing
+
+-------------------------------------------------------------------------------
+
 data SshAccessCommand
     = MetadataAddSshCa MetadataSshCa
+    | GetGuestHostKeys GuestHostKey
     deriving (Show)
 
 sshAccessCommand :: Command "gcloud" SshAccessCommand
@@ -240,3 +312,15 @@ sshAccessCommand = Command $ \cmd -> case cmd of
                 , "--metadata-from-file"
                 , "ssh-ca=" <> cfg.sshCaPublicKey
                 ]
+    GetGuestHostKeys g ->
+        gcloudProc $
+            withProject g.guestProject $
+                withZone
+                    g.guestZone
+                    [ "compute"
+                    , "instances"
+                    , "get-guest-attributes"
+                    , Text.unpack g.guestInstance
+                    , "--query-path=hostkeys/"
+                    , "--format=json"
+                    ]

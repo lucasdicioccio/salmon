@@ -516,11 +516,12 @@ guardServiceUsage c = case c of
     ServiceUsage.ServicesList _ _ -> "ServicesList"
 
 sshAccessSamples :: [SshAccess.SshAccessCommand]
-sshAccessSamples = [SshAccess.MetadataAddSshCa (SshAccess.MetadataSshCa proj "certs/ssh-ca.pub")]
+sshAccessSamples = [SshAccess.MetadataAddSshCa (SshAccess.MetadataSshCa proj "certs/ssh-ca.pub"), SshAccess.GetGuestHostKeys (SshAccess.GuestHostKey proj zone "vm-1")]
 
 guardSshAccess :: SshAccess.SshAccessCommand -> String
 guardSshAccess c = case c of
     SshAccess.MetadataAddSshCa _ -> "MetadataAddSshCa"
+    SshAccess.GetGuestHostKeys _ -> "GetGuestHostKeys"
 
 storageSamples :: [Storage.StorageCommand]
 storageSamples =

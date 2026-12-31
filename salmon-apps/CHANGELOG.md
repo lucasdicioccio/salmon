@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+* `salmon-gcp-toy --host-certificates` (new, tier 2): the VM's host key is read through Google's API and signed, and only that certificate
+  is trusted. Never run against a real project.
 * `salmon-llm` (new): a language model for chat and tool calls on a machine, usable by agents-exe (`SreBox.LlmServer`).
 * `salmon-machine` (new): the supervisor of a small machine, or an interface of any Linux machine.
 * `salmon-minimal-image config image --supervisor FILE` (new): the image run by such a supervisor. `config machine --nameserver` (new).

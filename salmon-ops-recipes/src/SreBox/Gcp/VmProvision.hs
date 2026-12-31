@@ -20,6 +20,9 @@ Dependency shape: the self-upload-and-call step depends on 'sshAvailable'
 succeeding (and on every 'vmp_beforeCall' node, which in turn depends on it) (plan section 4's own recommendation, not followed by its section
 6 pseudocode) rather than only on the instance's GCE-level @RUNNING@ status,
 because @RUNNING@ says nothing about sshd being reachable yet.
+
+The machine at the other end is believed on sight unless 'vmp_hostTrust' says
+'TrustHostCertificates'.
 -}
 module SreBox.Gcp.VmProvision (
     VmProvisionConfig (..),
@@ -27,7 +30,15 @@ module SreBox.Gcp.VmProvision (
     provisionedVmReadingHost,
     provisionedVmReading,
     handOff,
+    clientOpts,
     Report (..),
+
+    -- * Knowing the host before the first connection
+    HostTrust (..),
+    HostCertificates (..),
+    HostKeySource (..),
+    hostCertificates,
+    withGuestAttributes,
 
     -- * Making the instance trust the CA
     caTrustStartupScript,
@@ -48,11 +59,14 @@ import qualified Salmon.Builtin.Nodes.Deferred as Deferred
 import qualified Salmon.Builtin.Nodes.Filesystem as FS
 import qualified Salmon.Builtin.Nodes.Gcp.Compute as Compute
 import qualified Salmon.Builtin.Nodes.Gcp.SshAccess as SshAccess
-import Salmon.Builtin.Nodes.Keys (SSHKeyPair)
+import Salmon.Builtin.Nodes.Gcp.Core (Project (..), Zone (..))
+import Salmon.Builtin.Nodes.Keys (SSHKeyPair (..))
 import qualified Salmon.Builtin.Nodes.Keys as Keys
 import qualified Salmon.Builtin.Nodes.Self as Self
 import qualified Salmon.Builtin.Nodes.Ssh as Ssh
+import qualified Salmon.Builtin.Nodes.SshHostCertificate as HostCert
 import System.FilePath (takeDirectory, (</>))
+import Salmon.Builtin.Nodes.Keys.Certificate (parsePublicKey)
 import Salmon.Op.OpGraph (inject)
 import Salmon.Op.Ref
 import Salmon.Op.Track
@@ -98,6 +112,9 @@ data VmProvisionConfig directive = VmProvisionConfig
     , vmp_sshUser :: Text
     , vmp_sshHost :: Text
     , vmp_sshPort :: Int
+    , vmp_hostTrust :: HostTrust
+    -- ^ what makes the machine that answers the right one. 'AcceptNewHostKey'
+    -- is what this recipe always did, and renders what it did.
     , vmp_prerequisites :: [Op]
     -- ^ nodes that must be up /before the instance is created/ -- a
     -- startup-script file the instance's metadata points at, a firewall rule
@@ -118,6 +135,86 @@ data VmProvisionConfig directive = VmProvisionConfig
     , vmp_directiveTrack :: Track' directive
     , vmp_directive :: directive
     }
+
+{- | How the ssh connections of this recipe know the machine at the other end.
+
+It matters most at the first one: it carries the binary and its directive,
+which may hold what the machine is to keep secret.
+-}
+data HostTrust
+    = -- | whatever host key answers first is believed, and remembered
+      -- (@StrictHostKeyChecking=accept-new@). An impostor on the path to a
+      -- new machine is not noticed; a machine made again at the address is
+      -- let in too.
+      AcceptNewHostKey
+    | -- | only a machine holding a certificate of the CA, for this
+      -- instance's name; no connection is made on any other terms
+      TrustHostCertificates HostCertificates
+    deriving (Eq, Show)
+
+{- | The instance makes its host key and keeps the private half. The public
+half reaches this machine by 'hc_hostKey', is signed here, and the
+certificate goes to the instance over a connection that accepts that key only
+("Salmon.Builtin.Nodes.SshHostCertificate").
+
+Nothing secret is ever in metadata or in a startup script, which everybody
+who may read the project's instances, and every process on the instance, can
+read: what is there is the CA's /public/ key.
+-}
+data HostCertificates = HostCertificates
+    { hc_ca :: SSHKeyPair
+    -- ^ the CA for hosts. It may be 'vmp_ca' (a user's certificate does not
+    -- pass for a host's) or one of its own.
+    , hc_name :: Text
+    -- ^ the certificate's only principal, and the name the host is checked
+    -- under. Never the address: addresses are given to other machines.
+    , hc_dir :: FilePath
+    -- ^ where the public key, the certificate and the known-hosts file of
+    -- the instance are kept, all of them public
+    , hc_validity :: Keys.HostCertValidity
+    , hc_hostKey :: HostKeySource
+    , hc_policy :: SshAccess.ProbePolicy
+    -- ^ how long a new instance is given to publish its key, then to let
+    -- the login in
+    }
+    deriving (Eq, Show)
+
+-- | Where the instance's public host key is learnt.
+data HostKeySource
+    = -- | from its guest attributes, through GCP's API
+      -- ('SshAccess.readGuestHostKey'). The instance is created with the
+      -- metadata this needs; one that exists without it never publishes.
+      GuestAttributes
+    | -- | from a file with the public key, which somebody checked: for an
+      -- instance that exists already (its serial console prints the
+      -- fingerprints at first boot)
+      HostPublicKeyFile FilePath
+    deriving (Eq, Show)
+
+{- | Certificates by this CA, with the choices most callers want: the key from
+the guest attributes, the name being the instance's internal DNS name
+(@NAME.ZONE.c.PROJECT.internal@, which no other instance has at the same
+time), the files under @hosts\/@ next to the CA.
+-}
+hostCertificates :: SSHKeyPair -> Compute.Instance -> HostCertificates
+hostCertificates ca inst =
+    HostCertificates
+        { hc_ca = ca
+        , -- a domain-scoped project is @example.com:name@
+          hc_name = Text.replace ":" "." (Text.intercalate "." [inst.instanceName, inst.instanceZone.zoneName, "c", inst.instanceProject.projectId, "internal"])
+        , hc_dir = ca.sshKeyDir </> "hosts"
+        , hc_validity = Keys.defaultHostCertValidity
+        , hc_hostKey = GuestAttributes
+        , hc_policy = SshAccess.defaultProbePolicy
+        }
+
+{- | The instance with the metadata 'GuestAttributes' needs. 'provisionedVm'
+applies it by itself; a caller that declares the same instance a second time
+does it too, so that both declarations create the same machine.
+-}
+withGuestAttributes :: Compute.Instance -> Compute.Instance
+withGuestAttributes inst =
+    inst{Compute.instanceMetadata = uncurry Map.insert SshAccess.guestAttributesMetadata inst.instanceMetadata}
 
 {- | The startup script that makes an instance trust the CA 'provisionedVm'
 publishes -- the piece 'SshAccess.installMetadataCaKey' deliberately does not
@@ -190,15 +287,34 @@ the entry the /previous/ machine left behind. Keeping the file next to the
 key scopes that record to this recipe (and lets
 'SshAccess.sshAvailable' clear a stale entry when it sees one), instead of
 leaving a landmine in a file the operator shares with everything else.
+
+Under 'TrustHostCertificates' that file is not used: the host is known by the CA
+alone, strictly, and nothing is ever forgotten or accepted.
 -}
 clientOpts :: VmProvisionConfig directive -> Ssh.ClientOpts
-clientOpts cfg =
-    Ssh.noClientOpts
-        { Ssh.optIdentity = Just key
-        , Ssh.optKnownHosts = Just (takeDirectory key </> "known_hosts")
-        }
+clientOpts cfg = case cfg.vmp_hostTrust of
+    AcceptNewHostKey -> login{Ssh.optKnownHosts = Just (takeDirectory key </> "known_hosts")}
+    TrustHostCertificates hc -> HostCert.caClientOpts (caKnownHostsPath hc) hc.hc_name login
   where
     key = Keys.privateKeyPath cfg.vmp_clientIdentity
+    login = Ssh.noClientOpts{Ssh.optIdentity = Just key, Ssh.optExtra = port}
+    -- the upload and the remote call have no port of their own to give ssh
+    port = case cfg.vmp_hostTrust of
+        TrustHostCertificates _ | cfg.vmp_sshPort /= 22 -> [("Port", show cfg.vmp_sshPort)]
+        _ -> []
+
+caKnownHostsPath :: HostCertificates -> FilePath
+caKnownHostsPath hc = hc.hc_dir </> Text.unpack hc.hc_name <> ".known_hosts"
+
+hostCertificate :: HostCertificates -> Keys.HostCertificate
+hostCertificate hc =
+    Keys.HostCertificate
+        { Keys.hostCertCa = Keys.SSHCertificateAuthority hc.hc_ca
+        , Keys.hostCertIdentifier = Keys.KeyIdentifier ("host-" <> hc.hc_name)
+        , Keys.hostCertPrincipals = [Keys.Principal hc.hc_name]
+        , Keys.hostCertValidity = hc.hc_validity
+        , Keys.hostCertPublicKey = hc.hc_dir </> Text.unpack hc.hc_name <> ".pub"
+        }
 
 {- | Creates the instance, installs SSH-CA trust, waits for SSH to answer,
 then uploads and runs a copy of the calling binary against 'vmp_directive'.
@@ -212,13 +328,13 @@ provisionedVm ::
     VmProvisionConfig directive ->
     Op
 provisionedVm r gcloudTrack keygenTrack cfg =
-    op "gcp-vm-provision" (deps [handOff r cfg [vm, signedClient]]) $ \actions ->
+    op "gcp-vm-provision" (deps [handOff r cfg (vm : signedClient : hostIdentity)]) $ \actions ->
         actions
             { help = provisionHelp cfg
             , ref = mkRef "gcp-vm-provision" cfg.vmp_name
             }
   where
-    (vm, signedClient) = machine r gcloudTrack keygenTrack cfg
+    (vm, signedClient, hostIdentity) = machine r gcloudTrack keygenTrack cfg
 
 {- | 'provisionedVm' for a host that is not known when the graph is declared
 -- an instance behind a reserved external address, which GCP picks -- so that
@@ -286,14 +402,14 @@ provisionedVmReading ::
     VmProvisionConfig directive ->
     Op
 provisionedVmReading r gcloudTrack keygenTrack readIt hostOf complete cfg =
-    op "gcp-vm-provision" (deps [late `inject` vm `inject` signedClient]) $ \actions ->
+    op "gcp-vm-provision" (deps [foldl inject late (vm : signedClient : hostIdentity)]) $ \actions ->
         actions
             { help = provisionHelp cfg
             , notes = ["ssh host read once the instance is up"]
             , ref = mkRef "gcp-vm-provision" cfg.vmp_name
             }
   where
-    (vm, signedClient) = machine r gcloudTrack keygenTrack cfg
+    (vm, signedClient, hostIdentity) = machine r gcloudTrack keygenTrack cfg
 
     late :: Op
     late =
@@ -312,15 +428,17 @@ provisionHelp cfg =
     Text.unwords ["provisions GCE VM", cfg.vmp_instance.instanceName, "over SSH and runs the self binary on it"]
 
 {- | The half that names no host: the instance (after the CA is published and
-every 'vmp_prerequisites' node), and the client key signed by that CA.
+every 'vmp_prerequisites' node), the client key signed by that CA, and under
+'TrustHostCertificates' what lets the host be known (its key read once the
+instance is there, the certificate for it, the CA's known-hosts line).
 -}
 machine ::
     Reporter Report ->
     Track' (Binary "gcloud") ->
     Track' (Binary "ssh-keygen") ->
     VmProvisionConfig directive ->
-    (Op, Op)
-machine r gcloudTrack keygenTrack cfg = (vm, signedClient)
+    (Op, Op, [Op])
+machine r gcloudTrack keygenTrack cfg = (vm, signedClient, hostIdentity)
   where
     rCompute = contramap RunCompute r
     rSshAccess = contramap RunSshAccess r
@@ -334,8 +452,42 @@ machine r gcloudTrack keygenTrack cfg = (vm, signedClient)
     vm =
         foldl
             inject
-            (Compute.gceInstance rCompute gcloudTrack cfg.vmp_instance)
+            (Compute.gceInstance rCompute gcloudTrack inst)
             (sshCa : cfg.vmp_prerequisites)
+
+    inst :: Compute.Instance
+    inst = case cfg.vmp_hostTrust of
+        TrustHostCertificates hc | hc.hc_hostKey == GuestAttributes -> withGuestAttributes cfg.vmp_instance
+        _ -> cfg.vmp_instance
+
+    hostIdentity :: [Op]
+    hostIdentity = case cfg.vmp_hostTrust of
+        AcceptNewHostKey -> []
+        TrustHostCertificates hc ->
+            [ Keys.signHostKey rKeys keygenTrack (hostCertificate hc) `inject` (hostKey hc `inject` vm)
+            , HostCert.caKnownHosts (HostCert.CaKnownHosts hc.hc_name (Keys.publicKeyPath hc.hc_ca) (caKnownHostsPath hc))
+                `inject` Keys.sshKey rKeys keygenTrack hc.hc_ca
+            ]
+
+    hostKey :: HostCertificates -> Op
+    hostKey hc =
+        HostCert.hostKeyFile
+            HostCert.HostKeyFile
+                { HostCert.hkfHost = cfg.vmp_instance.instanceName
+                , HostCert.hkfSource = source
+                , HostCert.hkfRead = readIt
+                , HostCert.hkfPolicy = policy
+                , HostCert.hkfPath = (hostCertificate hc).hostCertPublicKey
+                }
+      where
+        (source, readIt, policy) = case hc.hc_hostKey of
+            GuestAttributes ->
+                ( "the instance's guest attributes, through GCP's API"
+                , SshAccess.readGuestHostKey (SshAccess.GuestHostKey cfg.vmp_instance.instanceProject cfg.vmp_instance.instanceZone cfg.vmp_instance.instanceName)
+                , hc.hc_policy
+                )
+            -- a file is there or it is not
+            HostPublicKeyFile path -> (Text.pack path, Keys.readKeyFile parsePublicKey path, SshAccess.ProbePolicy 1 0)
 
     caKey :: Op
     caKey = Keys.sshKey rKeys keygenTrack cfg.vmp_ca
@@ -388,7 +540,20 @@ handOff r cfg sshNeeds = packagesKept $ foldl inject (trackedGraph call) (upload
                 rSshAccess
                 (SshAccess.SshEndpoint (Just cfg.vmp_sshUser) cfg.vmp_sshHost cfg.vmp_sshPort (clientOpts cfg))
             )
-            sshNeeds
+            ([foldl inject (installed hc) sshNeeds | TrustHostCertificates hc <- [cfg.vmp_hostTrust]] <> sshNeeds)
+
+    installed :: HostCertificates -> Op
+    installed hc =
+        HostCert.installedHostCertificate
+            HostCert.Installation
+                { HostCert.insRemote = Ssh.Remote cfg.vmp_sshUser cfg.vmp_sshHost
+                , HostCert.insPort = cfg.vmp_sshPort
+                , HostCert.insClient = Ssh.noClientOpts{Ssh.optIdentity = Just (Keys.privateKeyPath cfg.vmp_clientIdentity)}
+                , HostCert.insName = hc.hc_name
+                , HostCert.insCertificate = hostCertificate hc
+                , HostCert.insKnownHosts = caKnownHostsPath hc
+                , HostCert.insPolicy = hc.hc_policy
+                }
 
     beforeCall :: [Op]
     beforeCall = [step `inject` sshReady | step <- cfg.vmp_beforeCall (clientOpts cfg)]

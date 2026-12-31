@@ -83,6 +83,7 @@ import qualified Test.GpuTrainingRunSpec as GpuTrainingRunSpec
 import qualified Test.BucketteGateSpec as BucketteGateSpec
 import qualified Test.GcpSpec as GcpSpec
 import qualified Test.SshAccessProbeSpec as SshAccessProbeSpec
+import qualified Test.SshHostCertificateSpec as SshHostCertificateSpec
 import qualified Test.RemoteFileSpec as RemoteFileSpec
 import qualified Test.ScalewaySpec as ScalewaySpec
 import qualified Test.SecretDeliverySpec as SecretDeliverySpec
@@ -324,6 +325,8 @@ main = JWTSigningSpec.unlessSigningChild . AccountOrderingSpec.unlessAccountChil
                     NetfilterVmsSpec.sandboxTests
                   , -- two containers of its own, no PATH shim, real packages: about two minutes
                     AccountOrderingSpec.sandboxTests
+                  , -- a container of its own, a real sshd; a stand-in gcloud on PATH: about two minutes
+                    SshHostCertificateSpec.sandboxTests
                   , PgBouncerScramSpec.tests
                   , DebootstrapSpec.tests
                   , -- these two shim PATH, which is process-global
@@ -465,6 +468,7 @@ main = JWTSigningSpec.unlessSigningChild . AccountOrderingSpec.unlessAccountChil
             , BucketteGateSpec.tests
             , GcpSpec.tests
             , SshAccessProbeSpec.tests
+            , SshHostCertificateSpec.tests
             , RemoteFileSpec.tests
             , ScalewaySpec.tests
             , SecretDeliverySpec.tests

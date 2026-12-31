@@ -1743,6 +1743,7 @@ gcpEdgeCall self t g keyPairs =
                     , -- overwritten with the address read
                       VmProvision.vmp_sshHost = ""
                     , VmProvision.vmp_sshPort = 22
+                    , VmProvision.vmp_hostTrust = VmProvision.AcceptNewHostKey
                     , VmProvision.vmp_prerequisites =
                         Compute.address reportPrint Core.gcloud (gcpAddressOf t g)
                             : [Compute.firewallRule reportPrint Core.gcloud fw | fw <- gcpFirewallsOf t g]
