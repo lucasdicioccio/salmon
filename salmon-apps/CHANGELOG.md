@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+* `salmon-minimal-image config plain` (new): an image of `salmon-init`, a configuration for it and programs, and nothing else.
+  `salmon-machine config program --file` also takes an image's whole declaration, not only its `decl_spec`.
 * `salmon-mail-server config stack --file FILE` (new): the mail server, a database and a program that uses both (`SreBox.MailStack`).
 * `salmon-mail-server` (new): a mail server of one's own for sending, with an account for each program (`SreBox.MailServer`).
 * `salmon-mail-sending` (new): programs of a machine send mail through a mail provider, with the SPF, DKIM and DMARC records of the

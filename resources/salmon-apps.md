@@ -1415,12 +1415,13 @@ else: no distribution, no shell, no login. Unprivileged, with rootless podman.
 t=$(cabal list-bin salmon-minimal-image)
 $t config image --out DIR | $t run up        # the stand-in job; --declaration FILE for another
 $t config machine --disk one.img --address 10.0.2.15/24 --gateway 10.0.2.2 --secret token=./token | $t run up
+$t config plain --out DIR --name N --conf FILE --program /sbin/x=./x | $t run up   # salmon-init and a program: root, no limits
 $t config programs --out DIR | $t run up     # only DIR/programs: a static salmon-init and the others
 $t config general --out DIR --supervisor salmon-machine | $t run up   # no program in it: a signed declaration names them
 $t config publish --registry DIR --label L --key KEY --program p.json | $t run up   # and this publishes one
 ```
 
-The guide is [`minimal-image.md`](minimal-image.md). Code:
+The guide is [`minimal-image.md`](minimal-image.md); [`init-cpp-service.md`](init-cpp-service.md) starts from a small C++ program. Code:
 [`MinimalImage.hs`](../salmon-apps/src/MinimalImage.hs).
 
 ### salmon-machine

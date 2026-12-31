@@ -34,6 +34,7 @@ module SreBox.SmallMachine (
     programProblems,
     programService,
     networkOf,
+    Declared (..),
     readMachineDocument,
 
     -- * The general machine
@@ -47,6 +48,7 @@ import Control.Exception (IOException, throwIO, try)
 import Control.Monad (forM_, unless, when)
 import Data.Aeson (FromJSON (..), ToJSON (..), eitherDecodeFileStrict, genericParseJSON, genericToJSON)
 import qualified Data.Aeson as Aeson
+import qualified Data.Aeson.KeyMap as KeyMap
 import qualified Data.ByteString as ByteString
 import qualified Data.ByteString.Lazy as LByteString
 import Data.List (sort)
@@ -88,7 +90,7 @@ import Salmon.Op.Supervision (Restart (Always), Supervision (..), defaultSupervi
 import Salmon.Op.Track (Track (..))
 import Salmon.Reporter (Reporter, ReporterM (..), silent)
 import qualified Salmon.Reporter.UpDownText as UpDownText
-import SreBox.MinimalImage (Following (..), ImageSpec (..), MachineDocument (..), machineDocumentLength, parseMachineDocument, plainHttp, runnerPath, specProblems)
+import SreBox.MinimalImage (Declaration (..), Following (..), ImageSpec (..), MachineDocument (..), machineDocumentLength, parseMachineDocument, plainHttp, runnerPath, specProblems)
 import SreBox.SmallMachine.Keeper (Env, Places (..), Runner (..))
 import qualified SreBox.SmallMachine.Keeper as Keeper
 import SreBox.SmallMachine.Programs (Limits (..), Program (..), isProgram, programId, programName)
@@ -123,7 +125,7 @@ instance ParseRecord Seed where
             subparser $
                 command "network" (info ((SeedNetwork <$> networkSeed) <**> helper) (progDesc "an interface that is up, with its addresses, the default route and the name servers"))
                     <> command "program" (info ((SeedProgram <$> file <*> networkSeed) <**> helper) (progDesc "a program in its limits, on that network; for a machine under salmon-init"))
-        file = strOption (long "file" <> metavar "FILE" <> Opt.help "the program's declaration, as JSON")
+        file = strOption (long "file" <> metavar "FILE" <> Opt.help "the program's declaration, as JSON: an image's, or its decl_spec alone")
 
 networkSeed :: Parser NetworkSeed
 networkSeed =
@@ -157,11 +159,22 @@ instance ToJSON Spec where
         DeclaredSpec p -> toJSON p
         _ -> genericToJSON Aeson.defaultOptions s
 
+{- | What @--file@ may hold: the program as an image has it, or the whole
+declaration the image is built from, whose @decl_spec@ is the same.
+-}
+newtype Declared = Declared {declared :: ImageSpec}
+    deriving (Eq, Show)
+
+instance FromJSON Declared where
+    parseJSON v = case v of
+        Aeson.Object o | KeyMap.member "decl_spec" o -> (\d -> Declared (decl_spec d)) <$> parseJSON v
+        _ -> Declared <$> parseJSON v
+
 configure :: Configure IO Seed Spec
 configure = Configure $ \s -> case s of
     SeedNetwork n -> NetworkSpec <$> net n
     SeedProgram file n -> do
-        p <- either (fail . ((file <> ": ") <>)) pure =<< eitherDecodeFileStrict file
+        p <- either (fail . ((file <> ": ") <>)) (pure . declared) =<< eitherDecodeFileStrict file
         refuse (programProblems p)
         ProgramSpec <$> net n <*> pure p
   where

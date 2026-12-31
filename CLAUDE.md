@@ -263,6 +263,7 @@ Details for each are in `resources/module-notes.md` under the same names.
 | Throwaway virtual machines for builds and tests | `SreBox.ThrowawayVms`, `scripts/throwaway-vm/` | `resources/remote-build.md`, `specs/dev-on-server.md` |
 | WireGuard mesh, UPnP port mapping, NetBird peer | `SreBox.WireGuardMesh`, `Nodes/{PortMapping,Netbird}.hs` | `specs/wireguard-mesh.md` |
 | qemu harness and live demo, guest trees built without root | `salmon-apps/src/QemuPgHaToy.hs`, `Test.PostgresVms`, `Nodes/Debian/RootlessTree.hs` | `specs/qemu-test-vms.md` |
+| A small C++ service that boots, in three ways (example) | `examples/salmon-init-cpp/`, `MinimalImage.plainImage`, `Test.InitCpp{,Vm}Spec` | `resources/init-cpp-service.md` |
 | Minimal machine image for one stateless job | `SreBox.MinimalImage`, `rs/salmon-minimal/`, `Test.MinimalImage{,Vm}Spec` | `specs/minimal-image.md`, `resources/minimal-image.md` |
 | Network interface nodes over netlink (no `ip`), a small machine that salmon runs | `Nodes/NetInterface.hs`, `Builtin/Netlink.hs`, `SreBox.SmallMachine`, `Test.SmallMachine{,Vm,Network}Spec` | `specs/minimal-image.md` |
 | Rust clients of `serve --http` (experimental) | `rs/salmon-serve-client/`, `rs/salmon-gpui/`, `rs/fixtures/` | |

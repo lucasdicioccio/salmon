@@ -66,6 +66,16 @@ module SreBox.MinimalImage (
     generalImageDir,
     generalFiles,
     generalMounts,
+    PlainImage (..),
+    plainImage,
+    plainImageDir,
+    plainFiles,
+    plainMounts,
+    plainProblems,
+    supervisorCommand,
+    DiskParts (..),
+    diskOf,
+    mountPoints,
     programsDir,
     kernelDir,
     generalKernelDir,
@@ -401,22 +411,27 @@ fileProblems d =
     concat
         [ ["the job's program " <> p <> " is not among the files" | p <- take 1 d.decl_spec.image_job.job_argv, p `notElem` [Text.pack f.file_path | f <- d.decl_files, f.file_executable]]
         , foldMap one d.decl_files
-        , ["two files at " <> Text.pack p | (p, n) <- Map.toList (Map.fromListWith (+) [(f.file_path, 1 :: Int) | f <- d.decl_files]), n > 1]
-        , ["a file and a directory at " <> Text.pack p | p <- map (.file_path) d.decl_files, p `elem` concatMap (parents . (.file_path)) d.decl_files]
+        , overlaps (map (.file_path) d.decl_files)
         ]
   where
     one f =
         ["file " <> Text.pack f.file_path <> ": " <> why | why <- placeProblems ["/etc/ssl/certs/ca-certificates.crt", "/etc/localtime", "/etc/resolv.conf"] f.file_path]
             <> ["file " <> Text.pack f.file_path <> ": no origin" | Text.all isSpace f.file_origin]
 
+-- | Each place once, and none both a file and a directory.
+overlaps :: [FilePath] -> [Text]
+overlaps ps =
+    ["two files at " <> Text.pack p | (p, n) <- Map.toList (Map.fromListWith (+) [(p, 1 :: Int) | p <- ps]), n > 1]
+        <> ["a file and a directory at " <> Text.pack p | p <- ps, p `elem` concatMap parents ps]
+
 -- | Below @\/job@, or one of these.
 placeProblems :: [FilePath] -> FilePath -> [Text]
-placeProblems outside p = case InitImage.guestPath p of
-    Right q
-        | q == p
-        , all fine p ->
-            ["only below /job" <> foldMap (", or one of " <>) [Text.intercalate ", " (map Text.pack outside) | not (null outside)] | not (take 5 p == "/job/" || p `elem` outside)]
-    _ -> ["not a plain absolute path"]
+placeProblems outside p
+    | plainPath p = ["only below /job" <> foldMap (", or one of " <>) [Text.intercalate ", " (map Text.pack outside) | not (null outside)] | not (take 5 p == "/job/" || p `elem` outside)]
+    | otherwise = ["not a plain absolute path"]
+
+plainPath :: FilePath -> Bool
+plainPath p = InitImage.guestPath p == Right p && all fine p
   where
     fine c = isAsciiLower c || isAsciiUpper c || isDigit c || c `elem` ("/._+-" :: String)
 
@@ -1126,7 +1141,7 @@ image = imageWith Small
 imageWith :: Supervisor -> Reporter Report -> Track' (Binary "podman") -> Flavour -> Build -> Declaration -> Op
 imageWith supervisor r podman flavour b d =
     diskOf
-        Disk
+        DiskParts
             { disk_name = d.decl_spec.image_name
             , disk_dir = imageDirWith supervisor b d.decl_spec.image_name
             , disk_kernel = (kernelDir b, kernel r podman b)
@@ -1147,7 +1162,7 @@ program, and no word of whom it follows: that is the machine disk's.
 generalImage :: FilePath -> Reporter Report -> Track' (Binary "podman") -> Flavour -> Build -> Op
 generalImage program r podman flavour b =
     diskOf
-        Disk
+        DiskParts
             { disk_name = "general"
             , disk_dir = generalImageDir flavour b
             , disk_kernel = (generalKernelDir b, generalKernel r podman b)
@@ -1172,8 +1187,97 @@ generalFiles program flavour b =
 generalMounts :: [FilePath]
 generalMounts = "/job" : mountPoints
 
+{- | PID 1, a configuration for it, and programs: nothing else is in the image,
+and nothing holds the programs in limits. What the configuration names as the
+supervisor runs as root. The guide is @resources\/init-cpp-service.md@.
+-}
+data PlainImage = PlainImage
+    { plain_name :: Text
+    , plain_conf :: Text
+    -- ^ the text of @\/etc\/salmon-init.conf@
+    , plain_files :: [ImageFile]
+    }
+    deriving (Eq, Show, Generic)
+
+instance FromJSON PlainImage
+instance ToJSON PlainImage
+
+plainImage :: Reporter Report -> Track' (Binary "podman") -> Build -> PlainImage -> Op
+plainImage r podman b x =
+    diskOf
+        DiskParts
+            { disk_name = x.plain_name
+            , disk_dir = plainImageDir b x.plain_name
+            , disk_kernel = (kernelDir b, kernel r podman b)
+            , disk_files = plainFiles b x
+            , disk_mounts = plainMounts
+            , disk_notes = ["PID 1 is told: " <> l | l <- Text.lines x.plain_conf]
+            , disk_problems = plainProblems x
+            }
+        r
+        podman
+        Serving
+        b
+
+-- | Beside the others of the same name.
+plainImageDir :: Build -> Text -> FilePath
+plainImageDir b name = b.build_out </> "images" </> Text.unpack name <> "-plain"
+
+plainFiles :: Build -> PlainImage -> [GuestFile]
+plainFiles b x =
+    [ GuestFile (InitImage.initPlacement (programsDir b </> "salmon-init")) ("rs/salmon-init, " <> with)
+    , written initConfPath x.plain_conf "the declaration"
+    ]
+        <> map jobFile x.plain_files
+
+-- | What PID 1 mounts; nobody mounts a @\/tmp@ or secrets here.
+plainMounts :: [FilePath]
+plainMounts = ["/dev", "/proc", "/run", "/sys"]
+
+{- | Why this cannot be an image that starts something; empty when it can. PID 1
+itself refuses nothing: it would boot, and run nothing.
+-}
+plainProblems :: PlainImage -> [Text]
+plainProblems x =
+    concat
+        [ ["the image's name: a-z, 0-9 and -, at most 40" | not (validName x.plain_name)]
+        , case supervisorCommand x.plain_conf of
+            Nothing -> ["the configuration has no command with an absolute path under [slot.supervisor]: PID 1 would start nothing"]
+            Just argv -> ["the configuration starts " <> p <> ", which is not among the programs" | p <- take 1 argv, p `notElem` [Text.pack f.file_path | f <- x.plain_files, f.file_executable]]
+        , ["file " <> Text.pack f.file_path <> ": " <> why | f <- x.plain_files, why <- place f.file_path]
+        , ["file " <> Text.pack f.file_path <> ": no origin" | f <- x.plain_files, Text.all isSpace f.file_origin]
+        , overlaps (map (.file_path) x.plain_files)
+        ]
+  where
+    place p
+        | not (plainPath p) = ["not a plain absolute path"]
+        | p `elem` own || any (`elem` own) (parents p) = ["PID 1's own"]
+        | any (`elem` plainMounts) (p : parents p) = ["something is mounted over it"]
+        | otherwise = []
+    own = [InitImage.initTarget, initConfPath]
+
+{- | The supervisor's words, as PID 1 reads them from its configuration
+(@rs\/salmon-init@, @config.rs@): the last good line counts, @#@ begins a
+comment, and there is no quoting.
+-}
+supervisorCommand :: Text -> Maybe [Text]
+supervisorCommand = go False Nothing . map line . Text.lines
+  where
+    line = Text.strip . Text.takeWhile (/= '#')
+    go _ found [] = found
+    go inside found (l : ls)
+        | "[" `Text.isPrefixOf` l = go (header l == Just "supervisor") found ls
+        | inside
+        , (k, v) <- Text.breakOn "=" l
+        , Text.strip k == "command"
+        , argv@(p : _) <- Text.words (Text.drop 1 v)
+        , "/" `Text.isPrefixOf` p =
+            go inside (Just argv) ls
+        | otherwise = go inside found ls
+    header l = Text.stripPrefix "slot." . Text.strip =<< Text.stripSuffix "]" (Text.drop 1 l)
+
 -- | What differs between the disks 'diskOf' makes.
-data Disk = Disk
+data DiskParts = DiskParts
     { disk_name :: Text
     , disk_dir :: FilePath
     , disk_kernel :: (FilePath, Op)
@@ -1183,7 +1287,7 @@ data Disk = Disk
     , disk_problems :: [Text]
     }
 
-diskOf :: Disk -> Reporter Report -> Track' (Binary "podman") -> Flavour -> Build -> Op
+diskOf :: DiskParts -> Reporter Report -> Track' (Binary "podman") -> Flavour -> Build -> Op
 diskOf x r podman flavour b =
     Binary.withBinaryWith Binary.streamed podman podmanRun (Run args) $ \build ->
         op "minimal-image" (deps [programs r podman b, snd x.disk_kernel, FS.sharedDir (FS.Directory dir)]) $ \actions ->
@@ -1261,7 +1365,7 @@ guestFiles = guestFilesWith Small
 guestFilesWith :: Supervisor -> Flavour -> Build -> Declaration -> [GuestFile]
 guestFilesWith supervisor flavour b d =
     ours
-        <> [GuestFile (host f.file_path f.file_from (if f.file_executable then 0o755 else 0o644)) f.file_origin | f <- d.decl_files]
+        <> map jobFile d.decl_files
   where
     ours = case supervisor of
         Small ->
@@ -1290,6 +1394,12 @@ salmonsFiles program flavour b =
     , GuestFile (host runnerPath (runnerFrom flavour b) 0o755) ("rs/salmon-minimal, " <> with)
     , written "/etc/salmon-init.conf" salmonConf "written by SreBox.MinimalImage"
     ]
+
+jobFile :: ImageFile -> GuestFile
+jobFile f = GuestFile (host f.file_path f.file_from (if f.file_executable then 0o755 else 0o644)) f.file_origin
+
+initConfPath :: FilePath
+initConfPath = "/etc/salmon-init.conf"
 
 written :: FilePath -> Text -> Text -> GuestFile
 written path text = GuestFile (InitImage.Placement (InitImage.Literal text) path 0o644)

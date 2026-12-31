@@ -436,6 +436,8 @@ test-suite salmon-ops-recipes-test
                     , Test.MinimalImageVmSpec
                     , Test.SmallMachineSpec
                     , Test.SmallMachineVmSpec
+                    , Test.InitCppSpec
+                    , Test.InitCppVmSpec
                     , Test.GeneralMachine
                     , Test.GeneralMachineSpec
                     , Test.GeneralMachineVmSpec
