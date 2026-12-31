@@ -422,6 +422,16 @@ microdnsTests =
             withDefaults = Dag.foldDag Dag.sameRepresentative (evalDeps (MicroDNS.systemdMicroDNSWith silent MicroDNS.defaultUnitOptions setup))
         assertEqual "" (describeAll plain) (describeAll withDefaults)
         assertEqual "" (Dag.dagDependencies plain) (Dag.dagDependencies withDefaults)
+    , testCase "edge_microdns_tcp: absent, not written and no flag; set, --dnsTcp, kept for the serve unit" $ do
+        let tcp = base{edge_microdns_tcp = Just True}
+            served s = (Aeson.decode (serveDirectiveJson s) :: Maybe (Map.Map Text EdgeSpec)) >>= Map.lookup "edge"
+            written s = "edge_microdns_tcp" `ByteString.isInfixOf` LByteString.toStrict (Aeson.encode s)
+            unitOf opts s = Systemd.render_config (MicroDNS.unitConfig opts (microdnsSetup s))
+        assertBool "absent: not written" (not (written base))
+        assertEqual "" (Just tcp) (Aeson.decode (Aeson.encode tcp))
+        assertEqual "the serve unit's directive" (Just (Just True)) (edge_microdns_tcp <$> served tcp{edge_serve = Just ServeInstall})
+        assertEqual "absent: the default unit" (unitOf MicroDNS.defaultUnitOptions base) (unitOf (microdnsUnitOptions base) base)
+        assertEqual "set: the flag" (unitOf MicroDNS.defaultUnitOptions{MicroDNS.unit_dns_tcp = True} base) (unitOf (microdnsUnitOptions tcp) tcp)
     , testCase "the edge's options: the copies into microdns's run directory wait for the prerequisites, the plain ones do not" $ do
         let setup = microdnsSetup base
             marker = Track (const (noop "marker"))

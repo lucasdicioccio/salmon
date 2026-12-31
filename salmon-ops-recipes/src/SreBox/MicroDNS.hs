@@ -3,7 +3,8 @@
 module SreBox.MicroDNS where
 
 import qualified Crypto.Hash.SHA256 as HMAC256
-import Data.Aeson (FromJSON, ToJSON)
+import Control.Applicative ((<|>))
+import Data.Aeson (FromJSON (..), ToJSON (..), defaultOptions, genericParseJSON, genericToJSON, omitNothingFields)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as ByteString
 import qualified Data.ByteString.Base16 as Base16
@@ -72,6 +73,8 @@ data MicroDNSConfig
     , microdns_cfg_secretPath :: FilePath
     , microdns_cfg_selfCsr :: Certs.SigningRequest
     , microdns_cfg_zonefileContents :: Text
+    , microdns_cfg_dnsBindAddress :: Maybe Text
+    -- ^ 'microdns_setup_dnsBindAddress' of the setup 'setupDNS' sends
     }
 
 data MicroDNSSetup
@@ -83,10 +86,19 @@ data MicroDNSSetup
     , microdns_setup_localKeyPath :: FilePath
     , microdns_setup_localSecretPath :: FilePath
     , microdns_setup_zoneFileContents :: Text
+    , microdns_setup_dnsBindAddress :: Maybe Text
+    -- ^ the one address DNS is served on, instead of every address: needed on
+    -- a host where another resolver holds port 53 on loopback. Goes before
+    -- 'unit_dns_bind_address'. Unset, the unit file is what it was before the
+    -- field, and so is the JSON.
     }
     deriving (Generic)
-instance FromJSON MicroDNSSetup
-instance ToJSON MicroDNSSetup
+
+instance FromJSON MicroDNSSetup where
+    parseJSON = genericParseJSON defaultOptions{omitNothingFields = True}
+
+instance ToJSON MicroDNSSetup where
+    toJSON = genericToJSON defaultOptions{omitNothingFields = True}
 
 setupDNS ::
     (FromJSON directive, ToJSON directive) =>
@@ -101,7 +113,7 @@ setupDNS ::
 setupDNS r mkRemote simulate selfRemote selfpath toSpec cfg = packagesKept $
     using (cabalBinUpload (contramap Upload r) (microDNS (contramap Build r) optBuildsBindir) rsyncRemote) $ \remotepath ->
         let
-            setup = MicroDNSSetup remotepath cfg.microdns_cfg_apex cfg.microdns_cfg_portnum remotePem remoteKey remoteSecret cfg.microdns_cfg_zonefileContents
+            setup = MicroDNSSetup remotepath cfg.microdns_cfg_apex cfg.microdns_cfg_portnum remotePem remoteKey remoteSecret cfg.microdns_cfg_zonefileContents cfg.microdns_cfg_dnsBindAddress
          in
             trackedGraph (continueRemotely setup) `inject` configUploads
   where
@@ -175,6 +187,11 @@ data UnitOptions
     , unit_dns_bind_address :: Maybe Text
     -- ^ @--dnsBindAddress@: the one address DNS is served on, instead of
     -- every address. Needed next to a resolver holding port 53 on loopback.
+    , unit_dns_tcp :: Bool
+    -- ^ @--dnsTcp@: DNS over TCP too, on the same address and port. Off by
+    -- default, as in microdns, where a truncated UDP answer then has no TCP
+    -- to be asked again on. A microdns older than the flag refuses it and
+    -- does not start.
     , unit_web_bind_address :: Maybe Text
     -- ^ @--webBindAddress@: the one address of the registration API, instead
     -- of every IPv4 address.
@@ -193,6 +210,7 @@ defaultUnitOptions =
         { unit_watch_zone = False
         , unit_prerequisites = Nothing
         , unit_dns_bind_address = Nothing
+        , unit_dns_tcp = False
         , unit_web_bind_address = Nothing
         , unit_hardening = Systemd.noHardening
         , unit_fresh = False
@@ -287,7 +305,8 @@ unitConfig opts arg = Systemd.Config Systemd.System "/etc/systemd/system" unitTa
               , "--keyFile"
               , Text.pack keyPath
               ]
-                <> concat [["--dnsBindAddress", a] | Just a <- [opts.unit_dns_bind_address]]
+                <> concat [["--dnsBindAddress", a] | Just a <- [arg.microdns_setup_dnsBindAddress <|> opts.unit_dns_bind_address]]
+                <> ["--dnsTcp" | opts.unit_dns_tcp]
                 <> concat [["--webBindAddress", a] | Just a <- [opts.unit_web_bind_address]]
             )
 

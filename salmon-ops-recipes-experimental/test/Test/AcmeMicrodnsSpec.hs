@@ -47,11 +47,11 @@ type without a @token@ (pebble 2.10's @dns-persist-01@) are skipped. Up to
 the missing @meta@ fields added.
 
 The image is pebble 2.10.3. It sends some of its TXT lookups over TCP, so
-the microdns binary must answer DNS over TCP: microdns @main@ since
-@7ecd5d89@ (its PR #10), which is what 'SreBox.CabalBuilding.microDNS'
-builds. microdns 0.3.0.0 (the last tag) answers over UDP only, and with it
-two of the five cases fail with "connection refused" on the DNS port (run
-2026-12-14). Up to 2026-12-14 the image was pebble 2.9.0 for that reason.
+the test runs microdns with @--dnsTcp@: microdns @main@ since its PR #12,
+which made DNS over TCP opt-in. An older binary does not know the flag and
+does not start: microdns 0.3.0.0 (the last tag) has no TCP at all, and with
+it, without the flag, two of the five cases failed with "connection refused"
+on the DNS port (run 2026-12-14). Up to 2026-12-14 the image was pebble 2.9.0 for that reason.
 -}
 module Test.AcmeMicrodnsSpec (tests) where
 
@@ -81,7 +81,7 @@ import System.FilePath ((</>))
 import System.IO (hPutStrLn, stderr)
 import System.Posix.Process (getProcessID)
 import System.Process (CreateProcess (..), ProcessHandle, StdStream (..), createProcess, proc, readProcessWithExitCode, terminateProcess, waitForProcess)
-import Test.Tasty (TestTree, testGroup, withResource)
+import Test.Tasty (DependencyType (..), TestTree, sequentialTestGroup, withResource)
 import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
 
 import Acme.NotAJoke.Api.Authorization (AuthorizationIdentifier (..), AuthorizationInspected (..))
@@ -105,7 +105,7 @@ import SreBox.CertSigning (AcmeConfig (..), CsrNames (..), acmeSignWith)
 import SreBox.MicroDNS (MicroDNSConfig (..))
 import qualified SreBox.MicroDNS as MicroDNS
 
--- | The image the test expects to be pulled already. It needs a microdns that answers over TCP: see the module header.
+-- | The image the test expects to be pulled already. It needs a microdns that knows @--dnsTcp@: see the module header.
 pebbleImage :: String
 pebbleImage = "ghcr.io/letsencrypt/pebble:2.10.3"
 
@@ -123,8 +123,11 @@ data Env = Env
 tests :: TestTree
 tests =
     withResource acquire release $ \getEnv ->
-        testGroup
+        -- one at a time: several cases post at the same name, where microdns
+        -- keeps the last value only, so in parallel they fail each other
+        sequentialTestGroup
             "ACME DNS-01 over microdns, against pebble (Layer 2)"
+            AllFinish
             [ testCase "a wildcard alone (*.apex, one identifier, a SAN CSR) is issued through acmeSignWith" $
                 withEnv getEnv wildcardAlone
             , testCase "acmeSign's CN-only CSR: the challenge passes, pebble refuses the CSR" $
@@ -287,7 +290,7 @@ this process opens no file a concurrent child could inherit).
 -}
 startMicrodns :: FilePath -> FilePath -> Int -> Int -> FilePath -> FilePath -> IO ProcessHandle
 startMicrodns bin dir dnsPort webPort secretPath zonePath = do
-    let script = "exec \"$0\" plain --dnsPort \"$1\" --dnsApex \"$2\" --webHmacSecretFile \"$3\" --webPort \"$4\" --zoneFile \"$5\" >\"$6\" 2>&1"
+    let script = "exec \"$0\" plain --dnsTcp --dnsPort \"$1\" --dnsApex \"$2\" --webHmacSecretFile \"$3\" --webPort \"$4\" --zoneFile \"$5\" >\"$6\" 2>&1"
     (_, _, _, ph) <-
         createProcess
             (proc "sh" ["-c", script, bin, show dnsPort, Text.unpack apex <> ".", secretPath, show webPort, zonePath, dir </> "microdns.log"])
@@ -375,6 +378,7 @@ acmeConfig env dir post =
                 , microdns_cfg_secretPath = dir </> "unused.secret"
                 , microdns_cfg_selfCsr = Certs.SigningRequest (Certs.Domain apex) (Certs.Key Certs.RSA2048 dir "unused.key") dir "unused.csr"
                 , microdns_cfg_zonefileContents = ""
+                , microdns_cfg_dnsBindAddress = Nothing
                 }
         , acme_cfg_renewal = Acme.defaultRenewalWindow
         }

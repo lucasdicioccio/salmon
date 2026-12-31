@@ -1089,6 +1089,7 @@ front r s =
             , microdns_cfg_secretPath = api.dns_secret
             , microdns_cfg_selfCsr = Certs.SigningRequest domain (wildcardKey s) (certDir s </> "csr") "unused.csr"
             , microdns_cfg_zonefileContents = ""
+            , microdns_cfg_dnsBindAddress = Nothing
             }
 
     firewall =

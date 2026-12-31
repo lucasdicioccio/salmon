@@ -98,6 +98,7 @@ module SreBox.TunnelEdge (
     EdgePaths (..),
     edgePaths,
     microdnsSetup,
+    microdnsUnitOptions,
     microdnsInstallPath,
     wgAppArmorOverride,
     ServePaths (..),
@@ -286,6 +287,11 @@ data EdgeSpec = EdgeSpec
     -- many days before (1 or more; keep it shorter than the CA's
     -- certificates, or every pass orders a new one). Never written out
     -- when absent; carried to the serve unit's directive when set.
+    , edge_microdns_tcp :: Maybe Bool
+    -- ^ absent (the default): microdns answers over UDP only. True, over TCP
+    -- too ('MicroDNS.unit_dns_tcp'), which needs a microdns that knows
+    -- @--dnsTcp@. Never written out when absent; carried to the serve
+    -- unit's directive when set.
     }
     deriving (Eq, Show, Generic)
 
@@ -344,8 +350,8 @@ instance FromJSON ServeRole where
 
 instance FromJSON EdgeSpec
 
--- | Generic, minus @edge_wg_apparmor@, @edge_microdns_upload@ and
--- @edge_acme_renew_days@ when absent: the serve unit's directive file
+-- | Generic, minus @edge_wg_apparmor@, @edge_microdns_upload@,
+-- @edge_acme_renew_days@ and @edge_microdns_tcp@ when absent: the serve unit's directive file
 -- ('serveDirectiveJson') of an existing edge keeps its bytes.
 instance ToJSON EdgeSpec where
     toJSON s = case Aeson.genericToJSON Aeson.defaultOptions s of
@@ -353,7 +359,8 @@ instance ToJSON EdgeSpec where
             Aeson.Object
                 ( (if s.edge_wg_apparmor == Nothing then KeyMap.delete "edge_wg_apparmor" else id)
                     ((if s.edge_microdns_upload == Nothing then KeyMap.delete "edge_microdns_upload" else id)
-                        ((if s.edge_acme_renew_days == Nothing then KeyMap.delete "edge_acme_renew_days" else id) o))
+                        ((if s.edge_acme_renew_days == Nothing then KeyMap.delete "edge_acme_renew_days" else id)
+                            ((if s.edge_microdns_tcp == Nothing then KeyMap.delete "edge_microdns_tcp" else id) o)))
                 )
         v -> v
 
@@ -382,6 +389,7 @@ edgeSpec name domain publicAddress email =
         , edge_wg_apparmor = Nothing
         , edge_microdns_upload = Nothing
         , edge_acme_renew_days = Nothing
+        , edge_microdns_tcp = Nothing
         }
 
 -------------------------------------------------------------------------------
@@ -705,9 +713,18 @@ microdnsSetup s =
         , microdns_setup_localKeyPath = Certs.keyPath (microdnsKey s)
         , microdns_setup_localSecretPath = d </> "hmac.secret"
         , microdns_setup_zoneFileContents = renderZone s
+        , microdns_setup_dnsBindAddress = Nothing
         }
   where
     d = (edgePaths s).path_microdns_dir
+
+-- | microdns's unit on the edge, before the nodes it waits for.
+microdnsUnitOptions :: EdgeSpec -> MicroDNS.UnitOptions
+microdnsUnitOptions s =
+    MicroDNS.defaultUnitOptions
+        { MicroDNS.unit_watch_zone = True
+        , MicroDNS.unit_dns_tcp = s.edge_microdns_tcp == Just True
+        }
 
 microdnsKey :: EdgeSpec -> Certs.Key
 microdnsKey s = Certs.Key Certs.RSA2048 ((edgePaths s).path_microdns_dir </> "key") "cert.key"
@@ -801,7 +818,7 @@ edgeOp r bins s = case (problems s, edgeHost s) of
         microdns =
             MicroDNS.systemdMicroDNSWith
                 dns_r
-                MicroDNS.defaultUnitOptions{MicroDNS.unit_watch_zone = True, MicroDNS.unit_prerequisites = Just microdnsPrereqs}
+                (microdnsUnitOptions s){MicroDNS.unit_prerequisites = Just microdnsPrereqs}
                 setup
 
         -- ACME ----------------------------------------------------------------
@@ -838,6 +855,7 @@ edgeOp r bins s = case (problems s, edgeHost s) of
                         , microdns_cfg_secretPath = setup.microdns_setup_localSecretPath
                         , microdns_cfg_selfCsr = Certs.SigningRequest (Certs.Domain "127.0.0.1") (microdnsKey s) (paths.path_microdns_dir </> "csr") "cert.csr"
                         , microdns_cfg_zonefileContents = renderZone s
+                        , microdns_cfg_dnsBindAddress = Nothing
                         }
                 , acme_cfg_renewal = acmeRenewal s
                 }

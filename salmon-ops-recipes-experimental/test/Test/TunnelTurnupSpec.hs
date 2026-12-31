@@ -887,6 +887,16 @@ microdnsUploadTests =
         assertBool (show both) (either (("not both" `Text.isInfixOf`) . Text.pack) (const False) both)
         let empty = withMicrodnsUpload (Aeson.String "")
         assertBool (show empty) (either (("microdns_upload is empty" `Text.isInfixOf`) . Text.pack) (const False) empty)
+    , testCase "microdns_tcp: unset, not written nor in the edge directive; set, both, and round-trips" $ do
+        let edgeKey k v = edit (\case Aeson.Object o -> Aeson.Object (adjustKey (\case Aeson.Object e -> Aeson.Object (KeyMap.insert k v e); x -> x) "edge" o); x -> x)
+            directive t = Aeson.encode (DirTurnup t (Self.SelfPath "/x"))
+            names t = "microdns_tcp" `Text.isInfixOf` Text.decodeUtf8 (LByteString.toStrict (directive t))
+        assertBool "unset" (not (names example))
+        assertEqual "unset" Nothing (edgeSpecOf example []).edge_microdns_tcp
+        t <- either assertFailure pure (edgeKey "microdns_tcp" (Aeson.Bool True))
+        assertBool "set" (names t)
+        assertEqual "set" (Just True) (edgeSpecOf t []).edge_microdns_tcp
+        assertEqual "round trip" (Right (DirTurnup t (Self.SelfPath "/x"))) (Aeson.eitherDecode (directive t))
     , testCase "loadTunnel anchors the upload to the file's directory" $ do
         tmp <- getTemporaryDirectory
         let dir = tmp </> "salmon-tunnel-turnup-load-microdns"
