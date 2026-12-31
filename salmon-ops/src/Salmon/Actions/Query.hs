@@ -43,6 +43,7 @@ module Salmon.Actions.Query (
     resolveSelectors,
     resolveRewrittenSelectors,
     resolveOnly,
+    idlePatterns,
 
     -- * Applying an exclusion set
     forceSkip,
@@ -570,6 +571,16 @@ resolveOnly cograph computed onlyPats excludePats
         | pat == "#" = Just " would match every node: a ref is missing after the #"
         | Set.null refs = Just " matches no node"
         | otherwise = Nothing
+
+{- | The patterns that match no node of this graph. @query plan --exclude@
+writes a plan with such a pattern all the same; a teardown does not follow it
+("Salmon.Builtin.CommandLine", @run down --plan@), since a typing error there
+takes down what was to be kept.
+-}
+idlePatterns :: Cofree Graph Op -> Rewritten Extension -> [Text] -> [Text]
+idlePatterns cograph computed = filter (Set.null . matchSelector o computed)
+  where
+    o = outline cograph
 
 -------------------------------------------------------------------------------
 

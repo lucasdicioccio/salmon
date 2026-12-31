@@ -7,8 +7,8 @@ nodes), the `Plan` artifact with its directive digest, `run up --plan`
 `Salmon.Actions.Query` and `Salmon.Builtin.CommandLine`; `serve`'s
 `status`/`query`/`converge --select` reuse the same resolver. Selection-only
 plans (`query plan --only`) and the check of a plan's refs at `run` time came
-later (`Salmon.Actions.PlanRun`). Still open as written below: a plan for
-`downTree`. Tag-based addressing is decided against. Where the code differs
+later (`Salmon.Actions.PlanRun`), and so did `run down --plan` ("Going down").
+Tag-based addressing is decided against. Where the code differs
 from the design, "Deviations from this design" at the end says how and why.
 Open question 2 is settled (see there). Kept as the design record.
 
@@ -46,7 +46,8 @@ Non-goals (v1):
   expression, etc.) — v1 covers union-of-selections minus union-of-exclusions,
   which is what the motivating use case needs.
 - Down/teardown-with-plan — `downTree` has no `prelim`-equivalent today (see
-  CLAUDE.md), so "skip on down" needs its own design; out of scope here.
+  CLAUDE.md), so "skip on down" needs its own design; out of scope here
+  (built since, see "Going down").
 
 ## Why the addressing/digest scheme has to start from the directive, not the seed
 
@@ -336,10 +337,62 @@ apply it, and roots leave it alone.
 
 ### Going down
 
-`run down` takes no plan yet, and refuses the option. When it does, "do not touch"
-means the same with roots: only the roots are taken down, and every other node
-stays standing. As a node that stays standing blocks the teardown of what it
-stands on, a root is then taken down only if all that stands on it goes too.
+One plan file serves both directions, and says the same in both: some nodes are
+selected, and the others are not to be touched. With `--exclude` the selected
+nodes are all but the excluded ones, with `--only` they are the roots.
+
+```sh
+my-salmon config <seed-args> | my-salmon query plan --exclude '/app/data' > plan.json
+my-salmon config <seed-args> | my-salmon run down --plan plan.json
+```
+
+What changes with the direction is what an unselected node does to the nodes
+under it. Going up it is skipped and the pass goes on. Going down it **stays
+standing**, so what it stands on must stay too: pulling that away is what a
+teardown must never do. Each node is therefore one of three:
+
+| | Which | Reported | Counts against the pass |
+|---|---|---|---|
+| left alone | not selected | `skip` | no |
+| held | selected, but a node left alone stands on it, directly or not | `blocked`, as under a failed `down` | yes |
+| going | selected, and all that stands on it is going too | `eval`, then `done` or `failed` | if it fails |
+
+- **Order and containment are those of `run down`.** A going node waits for all
+  that stands on it. If one fails, what it stands on is `blocked`.
+- **The exit code is 0 if every selected node went down, and 1 otherwise.** With
+  `--exclude` that is often 1: a directory shared by the excluded node and
+  another is selected and held. The last lines on standard error name each
+  selected node that is still up and why.
+- **With `--only`, a root goes only if all that stands on it is a root too.** A
+  path names what is *under* a node, so `--only '/app/conf/**'` holds everything
+  it names as long as `app` is not named: `--only /app --only /app/conf`.
+- **No `check` is asked.** A `check` says whether the effect needs creating, and
+  an unselected node counts as standing whether it is in place or not. This can
+  hold a node for something that was never brought up. It never does the reverse.
+- **A maintenance window** has no say in `run down`, with or without a plan.
+- **Who stands on whom is read off the graph.** Another program that uses the
+  effect of a node is not in it, and neither is a node of a graph that another
+  node brings up by itself (`Nodes/Deferred.hs`): that inner graph goes with the
+  node, and a plan cannot name its nodes.
+
+It is decided before anything is taken down, and in two places. The declared
+graph says what stays, and the rewrites get those nodes as still wanted and not
+to be collected, so a batch of removals has the going nodes only. The rewritten
+graph is then looked at again, with the edges the rewrites added. An edge that a
+rewrite drops still protects.
+
+A plan that cannot be followed is refused as a whole: nothing is taken down, exit 1.
+
+| Case | What happens |
+|---|---|
+| the digest does not match | refused without `--force-stale-plan`, which skips this check and nothing else |
+| `--force-stale-plan` without `--plan` | refused. `run up` ignores it; here whoever forgot `--plan` would lose everything |
+| a root that is not in the graph any more | refused, as going up |
+| an excluded node that is not in the graph any more | refused with `--exclude`, where `run up` warns: the node to keep may be there under another ref, and would go. With `--only`, a warning: exclusions have no effect of their own there |
+| an `--exclude` that matches nothing | refused. `query plan` writes such a plan, and a typing error would destroy what was to be kept |
+| a plan that leaves nothing out | refused. It is what `query plan --select` writes, which does not read `--select`; a teardown of everything takes no plan |
+| a rewrite that made one node of selected and other nodes | refused for both kinds of plan |
+| a node the plan has never heard of (another binary, or `--force-stale-plan`) | with `--only` it is left alone, and holds what it stands on. **With `--exclude` it goes**, as everything that is not excluded does. For a teardown, `--only` is the safer one |
 
 ## `query show` output sketch
 
@@ -402,13 +455,14 @@ Mirrors `run tree`'s indentation, annotating matched lines:
   invariant is written in this spec, as its own section, before any code.
   **Built:** "Why `--only` is allowed to skip a real dependency" is that section.
   The selection is the named nodes and not what they stand on, which `/**` asks for.
-- Not built yet: the same `Plan`/digest idea applied to `downTree`, once teardown gets a
+- The same `Plan`/digest idea applied to `downTree`, once teardown gets a
   `prelim`-equivalent.
   **Decided (owner, 2026-09-26):** `downTreeWith` already takes a `Gate`, so the
   blocker is gone. A node excluded going down stays standing, so its
   predecessors are **Blocked** (as with a failed `down`), since pulling out what
   an excluded node still stands on is unsafe. One plan file serves both
   directions, "excluded" meaning "do not touch".
+  **Built:** see "Going down".
 
 ## Deviations from this design
 

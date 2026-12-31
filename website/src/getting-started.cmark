@@ -131,7 +131,8 @@ the hermetic "make it so" step, which is meant to run unattended, often on
 another machine. `run up`/`run down`/`run serve` take `--json` for one JSON
 object per report. `query` targets a subset of the graph: `query plan
 --exclude PATTERN` (everything else) or `query plan --only PATTERN` (these nodes
-and no other) writes a plan that `run up --plan FILE` honours.
+and no other) writes a plan that `run up --plan FILE` honours, and `run down
+--plan FILE`, which keeps what the other nodes stand on.
 
 `run serve` is the long-running mode. It reads `up`/`down`/`only`/`clear`/
 `converge`/`status`/... lines, keeps a world of every declared seed,

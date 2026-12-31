@@ -13,7 +13,32 @@ command line uses and the real 'UpDown.upDag', and cases for the patterns, the
 plan file and the rewrites. Layer 1: @salmon-ops-plan-fixture@, a real binary,
 over graphs written in its directive.
 -}
-module Test.PlanOnlySpec (tests) where
+module Test.PlanOnlySpec (
+    tests,
+
+    -- * For "Test.PlanDownSpec"
+    Selection (..),
+    genSelection,
+    graphOf,
+    foldOf,
+    only,
+    excluding,
+    belowIn,
+    pkg,
+    pkgRef,
+    packages,
+    Ran (..),
+    Fixture,
+    withFixture,
+    graphJson,
+    diamond,
+    larger,
+    ok,
+    refused,
+    says,
+    saysNot,
+    planTo,
+) where
 
 import Control.Monad (forM_, unless, when)
 import Control.Monad.Identity (runIdentity)
@@ -124,7 +149,6 @@ tests =
             , testCase "a guarded node still asks its preconditions" cliGuarded
             , testCase "--json keeps standard output for the reports" cliJson
             , testCase "--embed-directive and extract-directive with --only" cliEmbedded
-            , testCase "run down does not take a plan" cliDown
             ]
         ]
 
@@ -844,11 +868,3 @@ cliEmbedded = withFixture $ \dir run -> do
     r <- run ["query", "extract-directive", "plan.json"] ""
     ok "extract-directive" r
     assertEqual "the directive" diamond r.out
-
-cliDown :: Assertion
-cliDown = withFixture $ \dir run -> do
-    run ["run", "up"] diamond >>= ok "run up"
-    planTo dir run ["--only", "/app/conf"] diamond
-    r <- run ["run", "down", "--plan", "plan.json"] diamond
-    assertBool "refused" (r.code /= ExitSuccess)
-    r `says` "--plan"

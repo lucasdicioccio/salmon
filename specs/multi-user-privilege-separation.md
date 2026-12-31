@@ -446,9 +446,10 @@ in-process and genuinely needs another uid. Do not build recipes on it.
 
 **Teardown.** At L1 this is free: `down` closes over the same rewritten
 `CreateProcess`, so a node torn down runs under the identity that brought it
-up. At L0/L3 it is a real gap — `run down --plan` does not exist, and
-`specs/advance-querying.md` explicitly listed down-with-plan as a non-goal
-because `downTree` has no `prelim`-equivalent. Partitioned teardown therefore
+up. At L0/L3 it is a real gap. `run down --plan` exists since, but it keeps
+whatever a node outside the plan stands on, also when that node is gone already
+(`specs/advance-querying.md`, "Going down"), so the pass of the domain below is
+held by the nodes of the one above. Partitioned teardown therefore
 needs its own design; it is not just "same thing, reversed", because the
 domain ordering also reverses and the "a failed `down` blocks its
 predecessors" containment has to survive being split across processes. Another

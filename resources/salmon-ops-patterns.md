@@ -127,8 +127,10 @@ even asked. A pattern that matches nothing is an error.
   mis-partitioned privilege is a bad failure mode. Re-run `query plan` and
   look at what each plan selects after any change to the recipe.
 
-Also note `run down --plan` does not exist, so teardown cannot be partitioned
-this way. The tagged-domain design in
+Teardown cannot be partitioned this way. `run down --plan` keeps every node that
+one outside the plan stands on, and it does not look whether that one is gone
+already: the builder's pass, run after root's, is held by root's nodes and takes
+nothing down from under them. The tagged-domain design in
 `specs/multi-user-privilege-separation.md` (L3) removes the glob and checks
 the cut.
 

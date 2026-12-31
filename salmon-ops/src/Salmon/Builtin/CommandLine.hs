@@ -127,7 +127,11 @@ data RunCommand
       -- And @--ask@: put the graph's open questions to a person
       -- ("Salmon.Actions.Ask"); without it they are only listed.
       RunUp !(Maybe FilePath) !Bool !ReportFormat ![Text] !Bool !(Maybe PassPhase) !(Maybe Ask.AskWith)
-    | RunDown !ReportFormat
+    | -- | @run down@, optionally honoring a plan file as 'RunUp' does: what the
+      -- plan leaves out stays, and so does all that stands under it
+      -- ("Salmon.Actions.PlanRun"). The 'Bool' is @--force-stale-plan@,
+      -- refused without a plan.
+      RunDown !(Maybe FilePath) !Bool !ReportFormat
     | RunTree
     | RunDAG
     | -- | @run questions@: what the graph asks a person, and where each
@@ -521,7 +525,7 @@ runCommandParser =
     hsubparser $
         mconcat
             [ command "up" (info upP (progDesc "Runs (up) the directive on stdin."))
-            , command "down" (info (RunDown <$> reportFormatP) (progDesc "Tears down (down) the directive on stdin."))
+            , command "down" (info downP (progDesc "Tears down (down) the directive on stdin."))
             , command "tree" (info (pure RunTree) (progDesc "Prints a human-readable dependency tree."))
             , command "dag" (info (pure RunDAG) (progDesc "Prints Graphviz dot output."))
             , command "questions" (info (RunQuestions <$> switch (long "json" <> Options.Applicative.help "As a JSON array.")) (progDesc "Lists what the directive on stdin asks a person, and where each question stands."))
@@ -862,19 +866,28 @@ runCommandParser =
                 )
     defaultSecs :: (Scheduler.Config -> Int) -> Int
     defaultSecs f = f Scheduler.defaultConfig `div` 1000000
+    planP helpText =
+        optional
+            ( strOption
+                ( long "plan"
+                    <> Options.Applicative.metavar "FILE"
+                    <> Options.Applicative.help helpText
+                )
+            )
+    forceStalePlanP =
+        switch
+            ( long "force-stale-plan"
+                <> Options.Applicative.help "Proceed even if the plan's directive digest doesn't match stdin."
+            )
+    downP =
+        RunDown
+            <$> planP "A `query plan`-emitted Plan: leave its excluded nodes standing, or take down only the nodes it names (`query plan --only`). A selected node that one left standing stands on stays too, and the exit code is then 1."
+            <*> forceStalePlanP
+            <*> reportFormatP
     upP =
         RunUp
-            <$> optional
-                ( strOption
-                    ( long "plan"
-                        <> Options.Applicative.metavar "FILE"
-                        <> Options.Applicative.help "A `query plan`-emitted Plan: skip its excluded nodes, or run only the nodes it names (`query plan --only`)."
-                    )
-                )
-            <*> switch
-                ( long "force-stale-plan"
-                    <> Options.Applicative.help "Proceed even if the plan's directive digest doesn't match stdin."
-                )
+            <$> planP "A `query plan`-emitted Plan: skip its excluded nodes, or run only the nodes it names (`query plan --only`)."
+            <*> forceStalePlanP
             <*> reportFormatP
             <*> maintenanceWindowsP "Nodes marked disruptive run only inside these windows (repeatable); outside them they are skipped and reported on stderr. DAY is Mon..Sun; a start later than the end crosses midnight; the zone is a fixed offset, UTC by default."
             <*> overrideWindowP
@@ -945,7 +958,7 @@ queryCommandParser =
     hsubparser $
         mconcat
             [ command "show" (info showP (progDesc "Prints the directive's tree, annotating [selected]/[excluded] nodes."))
-            , command "plan" (info planP (progDesc "Emits a Plan (JSON) for `run up --plan`: everything but the --exclude matches, or only the --only ones."))
+            , command "plan" (info planP (progDesc "Emits a Plan (JSON) for `run up --plan` and `run down --plan`: everything but the --exclude matches, or only the --only ones."))
             , command "extract-directive" (info extractP (progDesc "Prints a plan file's embedded directive (see `query plan --embed-directive`)."))
             ]
   where
@@ -1196,33 +1209,8 @@ execCommandOrSeedHooked hooks serveR r rewrites0 genBase traceBase cmd = do
         (Run (RunUp (Just planPath) forceStale fmt wins override phase asking)) -> withAsk asking $ \ask -> do
             (upR, sayContained) <- countingContained (updownFor fmt)
             result <- listening fmt $ withGraphAndBytes $ \dirBytes op -> do
-                planBytes <- LBysteString.readFile planPath
-                case eitherDecode planBytes of
-                    Left err -> do
-                        putStrLn ("failed to json-parse plan " <> planPath <> ": " <> err)
-                        exitFailure
-                    Right plan -> do
-                        let actual = Query.digestBytes dirBytes
-                        let expected = Query.planDirectiveDigest plan
-                        if actual == expected
-                            then runUp ask upR (windowsFor wins override) phase (Just plan) op
-                            else
-                                if forceStale
-                                    then do
-                                        putStrLn $
-                                            "warning: plan digest mismatch (plan expects "
-                                                <> Text.unpack expected
-                                                <> ", this directive hashes to "
-                                                <> Text.unpack actual
-                                                <> "); proceeding due to --force-stale-plan"
-                                        runUp ask upR (windowsFor wins override) phase (Just plan) op
-                                    else do
-                                        putStrLn $
-                                            "refusing to run stale plan: plan expects digest "
-                                                <> Text.unpack expected
-                                                <> ", but this directive hashes to "
-                                                <> Text.unpack actual
-                                        exitFailure
+                plan <- planFor stdout planPath forceStale dirBytes
+                runUp ask upR (windowsFor wins override) phase (Just plan) op
             sayContained
             exitWithVerdict result
         (Run (RunQuestions asJson)) ->
@@ -1240,8 +1228,18 @@ execCommandOrSeedHooked hooks serveR r rewrites0 genBase traceBase cmd = do
                 Left why -> do
                     traverse_ (Text.hPutStrLn stderr . ("run answer: " <>)) why
                     exitFailure
-        (Run (RunDown fmt)) -> do
+        (Run (RunDown Nothing True _)) -> do
+            -- not ignored, as for @run up@: whoever forgot --plan would have
+            -- everything taken down
+            hPutStrLn stderr "refusing to run: --force-stale-plan without --plan"
+            exitFailure
+        (Run (RunDown Nothing False fmt)) -> do
             result <- listening fmt $ withGraph (runDown (updownFor fmt))
+            when (not result) exitFailure
+        (Run (RunDown (Just planPath) forceStale fmt)) -> do
+            result <- listening fmt $ withGraphAndBytes $ \dirBytes op -> do
+                plan <- planFor stderr planPath forceStale dirBytes
+                runDownPlan (updownFor fmt) plan op
             when (not result) exitFailure
         (Run RunTree) -> do
             -- (R4): the computed 'Dag' is what @run up@ would actually walk
@@ -1630,6 +1628,39 @@ execCommandOrSeedHooked hooks serveR r rewrites0 genBase traceBase cmd = do
     planOf dirBytes embed excluded patterns =
         Query.Plan (Query.digestBytes dirBytes) excluded patterns (if embed then Just (Text.decodeUtf8 (LBysteString.toStrict dirBytes)) else Nothing)
 
+    {- | The plan of this file, if it was made for the directive with these
+    bytes, or for any when forced. Otherwise says why not, on the given handle,
+    and ends the process. -}
+    planFor :: Handle -> FilePath -> Bool -> LBysteString.ByteString -> IO Query.Plan
+    planFor h planPath forceStale dirBytes = do
+        planBytes <- LBysteString.readFile planPath
+        case eitherDecode planBytes of
+            Left err -> do
+                hPutStrLn h ("failed to json-parse plan " <> planPath <> ": " <> err)
+                exitFailure
+            Right plan -> do
+                let actual = Query.digestBytes dirBytes
+                let expected = Query.planDirectiveDigest plan
+                if actual == expected
+                    then pure ()
+                    else
+                        if forceStale
+                            then
+                                hPutStrLn h $
+                                    "warning: plan digest mismatch (plan expects "
+                                        <> Text.unpack expected
+                                        <> ", this directive hashes to "
+                                        <> Text.unpack actual
+                                        <> "); proceeding due to --force-stale-plan"
+                            else do
+                                hPutStrLn h $
+                                    "refusing to run stale plan: plan expects digest "
+                                        <> Text.unpack expected
+                                        <> ", but this directive hashes to "
+                                        <> Text.unpack actual
+                                exitFailure
+                pure plan
+
     -- what `status` answers is followed by the certificates, to whoever asked
     sayingCertificates :: Certificate.Certificates -> Reporter (Serve.Attributed Serve.Report) -> Reporter (Serve.Attributed Serve.Report)
     sayingCertificates c r1 = ReporterM $ \rep -> do
@@ -1876,6 +1907,38 @@ execCommandOrSeedHooked hooks serveR r rewrites0 genBase traceBase cmd = do
         dag <- UpDown.expandDag r' nat op
         let computed = Rewrite.rewrite rewrites (Phase Set.empty Set.empty) dag
         UpDown.downDag UpDown.alwaysRequired r' (Rewrite.computedDag computed)
+
+    {- | @run down --plan@ ("Salmon.Actions.PlanRun", 'PlanRun.chooseDown').
+    The rewrites are told what stays, as nodes still wanted and as nodes not to
+    collect. A plan that cannot be followed is refused as a whole, and then
+    nothing is taken down. -}
+    runDownPlan :: Reporter (UpDown.Report Extension) -> Query.Plan -> Op -> IO Bool
+    runDownPlan r' plan op = do
+        dag <- UpDown.expandDag r' nat op
+        let stays = PlanRun.leftStanding dag plan
+        let computed = Rewrite.rewrite rewrites (Phase stays stays) dag
+        -- the graph `query plan` matched the patterns against
+        let planned = Rewrite.rewrite rewrites (Rewrite.wholeGraph dag) dag
+        let idle = case plan.planOnly of
+                Nothing -> Query.idlePatterns (runIdentity (expand op)) planned plan.planExcludedPatterns
+                -- `query plan` refused those already
+                Just _ -> []
+        when (isJust plan.planOnly) $
+            forM_ (PlanRun.excludedAbsent dag computed plan) $ Text.hPutStrLn stderr
+        let refusal whys = do
+                forM_ whys $ \why -> Text.hPutStrLn stderr ("refusing to run: " <> why)
+                pure False
+        case PlanRun.chooseDown dag computed plan of
+            _ | not (null idle) -> refusal ["the plan's --exclude " <> pat <> " matches no node of this graph, so what it was to keep would go" | pat <- idle]
+            Left whys -> refusal whys
+            Right teardown -> do
+                hPutStrLn stderr $
+                    "run down: this plan takes down "
+                        <> show (Set.size (PlanRun.downGoes teardown))
+                        <> " of "
+                        <> show (length (Dag.dagOrder (Rewrite.computedDag computed)))
+                        <> " nodes"
+                PlanRun.tearDown r' (Text.hPutStrLn stderr . ("run down: " <>)) computed teardown
 
     {- | (R4): the whole-graph 'Rewritten' `run tree`\/`run dag`\/`query`
     all read from — everything in the declared graph is "desired" and

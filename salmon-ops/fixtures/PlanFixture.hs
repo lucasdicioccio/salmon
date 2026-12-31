@@ -1,19 +1,22 @@
 {-# LANGUAGE DeriveGeneric #-}
 {-# LANGUAGE OverloadedStrings #-}
 
-{- | The binary "Test.PlanOnlySpec" (@salmon-ops-recipes@) drives @query plan@
-and @run up --plan@ with: a real salmon command line over a graph written in
-the directive, node by node.
+{- | The binary "Test.PlanOnlySpec" and "Test.PlanDownSpec"
+(@salmon-ops-recipes@) drive @query plan@, @run up --plan@ and @run down
+--plan@ with: a real salmon command line over a graph written in the
+directive, node by node.
 
 > {"nodes": [ {"name": "app", "needs": ["conf"], "marks": []}
 >           , {"name": "conf", "needs": [], "marks": ["unchecked"]} ]}
 
 The first node is the root. Bringing a node up creates a file of its name in
 the working directory and appends the name to @applied.log@; the node's check
-looks for the file. A mark changes that:
+looks for the file. Taking it down removes the file and appends the name to
+@removed.log@. A mark changes that:
 
 [@unchecked@] the node has no check
 [@fails@] its @up@ throws
+[@stays@] its @down@ throws
 [@disruptive@] it waits for a maintenance window
 [@build@, @deploy@] its phase of a two-phase pass
 [@guarded@] it does not start without a file named @go@
@@ -33,7 +36,7 @@ import qualified Data.Text as Text
 import GHC.Generics (Generic)
 import Options.Applicative (help, info, metavar, progDesc, strArgument)
 import Options.Generic (ParseRecord (..))
-import System.Directory (doesFileExist)
+import System.Directory (doesFileExist, removeFile)
 
 import Salmon.Actions.UpDown (CheckResult (..))
 import qualified Salmon.Builtin.CommandLine as CLI
@@ -70,8 +73,8 @@ instance FromJSON Node
 instance ToJSON Node
 
 -- | What a collecting rewrite reads off a node: whether it is of the greedy
--- kind, and how to apply it.
-data Collected = Collected Bool (IO ())
+-- kind, how to apply it and how to take it down.
+data Collected = Collected Bool (IO ()) (IO ())
 
 program :: Track' Spec
 program = Track $ \spec ->
@@ -89,11 +92,17 @@ dress n x = foldr mark plain n.marks
         when ("fails" `elem` n.marks) $ ioError (userError "told to fail")
         appendFile "applied.log" (file <> "\n")
         writeFile file ""
+    remove = do
+        when ("stays" `elem` n.marks) $ ioError (userError "told to stay")
+        appendFile "removed.log" (file <> "\n")
+        there <- doesFileExist file
+        when there $ removeFile file
     plain =
         x
             { Extension.ref = mkRef "plan-fixture" n.name
             , Extension.help = "creates " <> n.name
             , Extension.up = apply
+            , Extension.down = remove
             , Extension.check = present file
             }
     mark :: Text -> Extension -> Extension
@@ -103,8 +112,8 @@ dress n x = foldr mark plain n.marks
         "build" -> inBuildPhase e
         "deploy" -> inDeployPhase e
         "guarded" -> guarded defaultGuarding (go <$> doesFileExist "go") e
-        "batch" -> e{Extension.dynamics = toDyn (Collected False apply) : e.dynamics}
-        "greedy" -> e{Extension.dynamics = toDyn (Collected True apply) : e.dynamics}
+        "batch" -> e{Extension.dynamics = toDyn (Collected False apply remove) : e.dynamics}
+        "greedy" -> e{Extension.dynamics = toDyn (Collected True apply remove) : e.dynamics}
         _ -> e
     go there = if there then Met else Unmet "no file named go"
 
@@ -118,18 +127,19 @@ collect phase computed = case opAct batch of
     Just act | not (null members) -> Rewrite.introduce act (Set.fromList (map fst members)) computed
     _ -> computed
   where
-    members :: [(Ref, IO ())]
+    members :: [(Ref, (IO (), IO ()))]
     members =
-        [ (r, sequence_ [apply | Collected _ apply <- cs])
+        [ (r, (sequence_ [apply | Collected _ apply _ <- cs], sequence_ [remove | Collected _ _ remove <- cs]))
         | (r, cs) <- Rewrite.collectDynamic computed
-        , or [greedy | Collected greedy _ <- cs] || Set.notMember r phase.phaseIgnored
+        , or [greedy | Collected greedy _ _ <- cs] || Set.notMember r phase.phaseIgnored
         ]
     batch :: Op
     batch = op "batch" nodeps $ \x ->
         x
             { Extension.ref = mkRef "plan-fixture-batch" ()
             , Extension.help = "creates " <> Text.pack (show (length members)) <> " files"
-            , Extension.up = mapM_ snd members
+            , Extension.up = mapM_ (fst . snd) members
+            , Extension.down = mapM_ (snd . snd) members
             }
 
 main :: IO ()

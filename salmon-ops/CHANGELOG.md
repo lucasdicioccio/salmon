@@ -152,6 +152,12 @@
   and standard error says when it is not in place. A pattern that matches nothing is an error, and a node of the plan that is no
   longer in the graph stops the run. An older binary refuses such a plan. Plans without `--only` are the same, byte for byte.
 * `run up --plan` warns about an excluded node that is not in the graph. `query plan --select`, which was never read, says so.
+* **`run down --plan FILE [--force-stale-plan]` (new): a teardown that follows a plan.** Excluded nodes, or all but the ones `--only`
+  names, stay, and so does every selected node that one of them stands on: it is reported `blocked`, and the exit code is 1. The last
+  lines on standard error say what stayed and why. Refused with nothing taken down: a stale plan, a named or excluded node that is
+  gone, an `--exclude` that matches nothing, a plan that leaves nothing out. `run down` without a plan is unchanged.
+  `CommandLine.RunDown` has two more fields (breaking for code that matches it); `PlanRun.chooseDown`, `PlanRun.tearDown`,
+  `PlanRun.leftStanding` and `Query.idlePatterns` are new.
 * `Salmon.Actions.PlanRun`, `Query.resolveOnly` (new). Breaking for code that builds or matches these: `Query.Plan` gained `planOnly`
   (and lost its `Generic` instance), `CommandLine.QueryCommand` a `QueryPlanOnly`.
 
