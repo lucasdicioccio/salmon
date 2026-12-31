@@ -396,8 +396,8 @@ executable salmon-ops-serve-fixture
                       , OverloadedRecordDot
                       , ScopedTypeVariables
 
--- the binary Test.PlanOnlySpec (salmon-ops-recipes) runs `query plan` and `run
--- up --plan` with, over a graph written in the directive
+-- the binary Test.PlanOnlySpec and Test.PlanDownSpec (salmon-ops-recipes) run
+-- `query plan`, `run up --plan` and `run down --plan` with, over a graph written in the directive
 executable salmon-ops-plan-fixture
     main-is:          PlanFixture.hs
     hs-source-dirs:   fixtures

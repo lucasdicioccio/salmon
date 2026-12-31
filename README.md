@@ -150,7 +150,8 @@ the hermetic "make it so" step, which is meant to run unattended, often on
 another machine. `run up`/`run down`/`run serve` take `--json` for one JSON
 object per report. `query` targets a subset of the graph: `query plan
 --exclude PATTERN` (everything else) or `query plan --only PATTERN` (these nodes
-and no other) writes a plan that `run up --plan FILE` honours. When a
+and no other) writes a plan that `run up --plan FILE` honours, and `run down
+--plan FILE`, which keeps what the other nodes stand on. When a
 graph asks a person something, `run up --ask` puts the questions in the
 terminal; without it they are listed (`run questions`, `run answer`) and the
 exit code is 75 if they are all that is left.

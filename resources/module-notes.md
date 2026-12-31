@@ -6849,7 +6849,7 @@ monoidal no-op used so dependency-free ops still typecheck uniformly.
   - **The gate of the chosen nodes comes before the maintenance windows**, or a window would speak of nodes that would not run.
     For a plan of exclusions the order is as it was (windows first).
   - **An older binary must refuse the file.** It ignores keys it does not know, so a plan with roots has no `planExcludedRefs`,
-    which it requires. Whoever reads a plan elsewhere (`run down --plan`, feature `ddfc3d35`) must look at `planOnly` first:
+    which it requires. Whoever reads a plan elsewhere must look at `planOnly` first:
     `planExcludedRefs` alone is not what such a plan leaves out.
   - **`query plan` never read `--select`**, and `resources/salmon-ops-patterns.md` showed a builder's plan made with it, which
     excluded nothing: the builder's pass would have run the whole graph. The guide uses `--only` now, and `query plan --select`
@@ -6858,6 +6858,23 @@ monoidal no-op used so dependency-free ops still typecheck uniformly.
     the real `upDag`, the file against a frozen copy of the old type and its instances, and `salmon-ops-plan-fixture`, a real binary
     (`fixtures/PlanFixture.hs`, a graph written in the directive: windows, phases, batches, a guard, failures). **Not run:** `--only`
     on a real recipe or machine, and together with `--ask`.
+- **`Actions/PlanRun.hs`, going down** (`run down --plan`, feature `ddfc3d35`): `chooseDown` decides, `tearDown` walks. The rules and
+  the refusals are in `specs/advance-querying.md`, "Going down".
+  - **`downDag`'s gate does not hold anything.** A `Skippable` node releases what it stands on (`serve` relies on it: its skipped nodes
+    are another seed's, or gone). So what must stay under a node that is left alone is worked out before the walk (`downHeld`), and the
+    gate wants the nodes of `downGoes` and no other. `tearDown` then reports the held ones `Blocked`, and the left-alone ones `Skip`
+    also where the walk says `Blocked`. `UpDown` is unchanged, and so is `run down` without a plan (`runDown`, the old code).
+  - **The closure is taken twice.** `leftStanding` on the declared graph is what the rewrites get, as `phaseDesired` and as
+    `phaseIgnored`: a batch has the going nodes only, and a rewrite that drops an edge changes nothing. `chooseDown` takes it again on
+    the rewritten graph, for the edges a rewrite adds.
+  - **The verdict is counted, not `downDag`'s**: every selected node was `Done`. `downDag` would answer `True` with nodes held, and
+    `False` for a cycle among nodes nobody selected.
+  - **Stricter than `run up` on purpose**: an excluded node that is gone, an exclude pattern that matches nothing
+    (`Query.idlePatterns`, matched against the graph as `query plan` rewrites it), a plan that leaves nothing out, and
+    `--force-stale-plan` without `--plan` are refused. Going up each of these applies too much, which a later pass repairs; going down
+    it destroys what somebody wanted kept.
+  - **Run:** `Test.PlanDownSpec`, properties as in `PlanOnlySpec` with teardowns that fail and rewrites that batch, drop edges and add
+    them, and `salmon-ops-plan-fixture`. **Not run:** on a real recipe or machine, and `run down --plan` over a deferred graph.
 - **`Actions/Serve.hs`** is the long-running counterpart to the one-shot `upTree`: it keeps a
   `World` — a `worldLedger` of who's asked for what, a `worldMagma` of one representative per
   `Ref` (what each node *is*), a `NodeState` per node (a `Direction` it's wanted in plus whether

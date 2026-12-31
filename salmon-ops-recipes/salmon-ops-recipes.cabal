@@ -448,6 +448,7 @@ test-suite salmon-ops-recipes-test
                     , Test.CertClockVmSpec
                     , Test.PostgresVmRootfsSpec
                     , Test.TreeLockSpec
+                    , Test.PlanDownSpec
                     , Test.PlanOnlySpec
                     , Test.QuerySpec
                     , Test.ReadinessSpec
