@@ -1,0 +1,29 @@
+error[E0599]: no associated function or constant named `digest` found for struct `CoreWrapper<T>` in the current scope
+  --> Purs_Salmon_Host/src/lib.rs:73:24
+error[E0599]: no method named `encode` found for struct `GeneralPurpose` in the current scope
+   --> Purs_Salmon_Host/src/lib.rs:77:59
+error[E0599]: no associated function or constant named `digest` found for struct `CoreWrapper<T>` in the current scope
+  --> Purs_Salmon_Host/src/lib.rs:77:80
+error[E0599]: no method named `read_to_string` found for struct `Stdin` in the current scope
+  --> Purs_Salmon_Host/src/lib.rs:88:22
+error[E0599]: no method named `flush` found for struct `Stdout` in the current scope
+  --> Purs_Salmon_Host/src/lib.rs:97:31
+error[E0599]: no method named `write_all` found for struct `File` in the current scope
+   --> Purs_Salmon_Host/src/lib.rs:173:11
+error[E0599]: no method named `read_exact` found for struct `File` in the current scope
+   --> Purs_Salmon_Host/src/lib.rs:202:29
+error[E0599]: no method named `encode` found for struct `GeneralPurpose` in the current scope
+   --> Purs_Salmon_Host/src/lib.rs:204:12
+error[E0599]: no associated function or constant named `digest` found for struct `CoreWrapper<T>` in the current scope
+   --> Purs_Salmon_Host/src/lib.rs:220:32
+error[E0599]: no method named `encode` found for struct `GeneralPurpose` in the current scope
+   --> Purs_Salmon_Host/src/lib.rs:222:26
+error[E0599]: no method named `encode` found for struct `GeneralPurpose` in the current scope
+   --> Purs_Salmon_Host/src/lib.rs:222:46
+error[E0599]: no method named `decode` found for struct `GeneralPurpose` in the current scope
+   --> Purs_Salmon_Host/src/lib.rs:226:19
+error[E0599]: no method named `decode` found for struct `GeneralPurpose` in the current scope
+   --> Purs_Salmon_Host/src/lib.rs:235:24
+error[E0599]: no associated function or constant named `digest` found for struct `CoreWrapper<T>` in the current scope
+   --> Purs_Salmon_Host/src/lib.rs:245:20
+error: could not compile `Purs_Salmon_Host` (lib) due to 14 previous errors

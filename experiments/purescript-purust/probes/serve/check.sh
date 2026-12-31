@@ -29,7 +29,7 @@ again() { # NAME URL CURL-OPTIONS... : is it rare, and from which size on
   bad=$(seq 40 | xargs -P8 -I{} sh -c 'curl -sS -m 60 "$@" --data-binary @part -H Expect: -o back.{} "$0/"; cmp -s part back.{} || echo bad; rm -f back.{}' "$u" "$@" | grep -c bad)
   say "$n: POST 2 MB, 40 times, 8 at once" "$bad came back altered"
 }
-up() { "$S" "$@" > log 2>&1 & pid=$!; for _ in $(seq 100); do grep -q listening log && return; sleep 0.05; done; say "start $1" "NO: $(cat log)"; }
+up() { rm -f log; "$S" "$@" > log 2>&1 & pid=$!; for _ in $(seq 100); do grep -qs listening log && return; sleep 0.05; done; say "start $1" "NO: $(cat log)"; }
 down() { kill -TERM $pid; for _ in $(seq 100); do kill -0 $pid 2>/dev/null || break; sleep 0.05; done
   if kill -0 $pid 2>/dev/null; then say "$1: SIGTERM" "STILL RUNNING after 5 s"; kill -KILL $pid; fi
   wait $pid; say "$1: SIGTERM" "exit $?; log: $(paste -s -d'|' log)"; }

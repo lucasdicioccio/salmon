@@ -113,7 +113,7 @@ def main(directory):
         table("`dedup`: ms to drop the duplicates of so many records, once", by, order(by, ["haskell-nub", "haskell-set", "nub", "set"]), "fold_us", lambda us: f"{us / 1000:.2f}")
     if every["tree"]:
         by = every["tree"]
-        table("`tree`: the migrator's `run tree`, the whole process, with the workaround for `Array.nub` (mig) and as first written (mig-first)", by, order(by, ["mig", "mig-first"]), "fold_us", seconds)
+        table("`tree`: the migrator's `run tree`, the whole process, with the workaround for `Array.nub` (mig) and as first written (mig-first), and without `--single-threaded` (-auto)", by, order(by, ["mig", "mig-first", "mig-auto", "mig-first-auto"]), "fold_us", seconds)
     limits = list(rows(directory, "limits"))
     if limits:
         print("\n### Limits\n\n| program | graph | runs: exit | fold | whole run | peak MB |\n|---|---|---|---|---|---|")

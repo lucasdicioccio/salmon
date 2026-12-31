@@ -46,7 +46,7 @@ Dependency direction is strictly `salmon-core` ← `salmon-ops` ← `salmon-ops-
   supervisor and stand-in job of the minimal image).
   See "`rs/`", "`rs/salmon-tunnel-kit`" and "`rs/salmon-init`" in the notes.
 - `experiments/purescript-purust/`: **not a package of anything.** The experiment behind
-  `specs/purescript-purust-study.md`, `specs/purescript-purust-round-two.md`, `-round-three.md` and `-round-four.md` (a PureScript port of
+  `specs/purescript-purust-study.md`, `specs/purescript-purust-round-two.md`, `-round-three.md`, `-round-four.md` and `-round-five.md` (a PureScript port of
   `salmon-core`, `foldDag` and `salmon-migrator`, compiled with purust), kept to repeat their
   measurements. Outside every build; see its README.
 - `experiments/acme-http01/`: one small program that gets a Let's Encrypt certificate by HTTP-01 with the

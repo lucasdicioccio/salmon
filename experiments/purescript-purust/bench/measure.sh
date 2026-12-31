@@ -15,7 +15,8 @@
 #   dedup dropping the duplicates of N records, 5 times in the process: fold_us
 #         is one of them. nub is `Array.nub`, in Haskell `nubOrd`; set is a `Set`
 #   tree  the migrator's `run tree` on a history of N files, with its workaround
-#         for `Array.nub` (mig) and as first written (mig-first); purust only
+#         for `Array.nub` (mig) and as first written (mig-first), and both without
+#         --single-threaded (-auto); purust only
 #   start 300 runs of the `int` command, timed together
 #   limits runs, one unless RUNS says more, of what is expected to fail, or nearly
 #
@@ -149,13 +150,15 @@ limits() { # ROUND
 }
 
 tree() { # RUNS: the same directive for all of them, written here
-  local c n first; first=purust/$(echo "$VERSIONS" | head -1)/mig
+  local c n names= first; first=purust/$(echo "$VERSIONS" | head -1)/mig
   mkdir -p /tmp/tree/su; echo 'SELECT 1;' > /tmp/tree/su/tip.sql
   for c in $TREE; do n=${c#*:}; n=${n%:*}
     bash chain.sh "$n" "/tmp/tree/$n"
     "$first" config migrate --db appdb --db-owner app --db-passfile secrets/app.pass --superuser-root /tmp/tree/su --owner-root "/tmp/tree/$n" > "/tmp/tree/$n.json" || exit 1
   done
-  turns tree "$1" "$TREE" "$(each mig mig-first)"
+  for n in $(each mig mig-first mig-auto mig-first-auto); do
+    if [ -x "purust/${n#*@}/${n%@*}" ]; then names="$names $n"; else echo "# not built: $n"; fi; done
+  turns tree "$1" "$TREE" "$names"
 }
 
 case ${1:-} in
