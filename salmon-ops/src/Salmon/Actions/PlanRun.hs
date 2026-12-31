@@ -17,6 +17,9 @@ Why a plan may name nodes and skip what they stand on is argued in
 dependency"; what a plan means for a teardown, under "Going down".
 -}
 module Salmon.Actions.PlanRun (
+    -- * Before anything
+    followable,
+
     -- * Before the rewrites
     leftAlone,
 
@@ -55,7 +58,41 @@ import qualified Salmon.Op.Dag as Dag
 import Salmon.Op.Ref (Ref, shortRef, unRef)
 import Salmon.Op.Rewrite (Rewritten (..))
 import qualified Salmon.Op.Rewrite as Rewrite
+import Salmon.Op.Status (Direction (..))
 import Salmon.Reporter (Reporter, ReporterM (..), reportBoth)
+
+{- | Whether to follow a plan in this direction, given @--force-stale-plan@ and
+the digest of the directive at hand. 'Left' is why not; 'Right' may come with a
+warning.
+
+A plan made for another directive is followed only when forced, and one with
+exclusions is never followed going down: it says what to leave alone, so a node
+it has never heard of would be taken down. A plan file from before
+'Salmon.Actions.Query.planOnly' is of that kind. A plan with roots /and/
+exclusions leaves unknown nodes alone, but somebody has named nodes to keep, so
+it is refused too.
+-}
+followable :: Direction -> Bool -> Text -> Plan -> Either Text (Maybe Text)
+followable direction forced actual plan
+    | actual == expected = Right Nothing
+    | TurnDown <- direction, Just why <- neverForced = Left (stale <> why <> remedy)
+    | forced =
+        Right . Just $
+            "warning: plan digest mismatch (plan expects "
+                <> expected
+                <> ", this directive hashes to "
+                <> actual
+                <> "); proceeding due to --force-stale-plan"
+    | otherwise = Left stale
+  where
+    expected = plan.planDirectiveDigest
+    stale = "refusing to run stale plan: plan expects digest " <> expected <> ", but this directive hashes to " <> actual
+    neverForced = case plan.planOnly of
+        Nothing -> Just ". This plan says what to leave alone (--exclude), so nodes it has never heard of would be taken down"
+        Just _
+            | null plan.planExcludedRefs && null plan.planExcludedPatterns -> Nothing
+            | otherwise -> Just ". This plan was made with --exclude, and the nodes to keep may have changed"
+    remedy = "; --force-stale-plan does not allow that for run down. Make the plan again with `query plan`, from this directive"
 
 {- | The declared nodes the pass will not touch, which is what the rewrites are
 told ('Salmon.Op.Rewrite.phaseIgnored'): the excluded ones, or, for a plan

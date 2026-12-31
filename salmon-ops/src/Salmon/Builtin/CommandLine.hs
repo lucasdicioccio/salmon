@@ -48,6 +48,7 @@ import qualified Salmon.Op.PassPhase as PassPhase
 import Salmon.Op.Ref (Ref)
 import Salmon.Op.Rewrite (Phase (..), Rewrite, Rewritten)
 import qualified Salmon.Op.Rewrite as Rewrite
+import Salmon.Op.Status (Direction (..))
 import Salmon.Op.Eval
 import Salmon.Op.OpGraph
 import Salmon.Op.Track
@@ -130,7 +131,8 @@ data RunCommand
     | -- | @run down@, optionally honoring a plan file as 'RunUp' does: what the
       -- plan leaves out stays, and so does all that stands under it
       -- ("Salmon.Actions.PlanRun"). The 'Bool' is @--force-stale-plan@,
-      -- refused without a plan.
+      -- refused without a plan, and no use for an outdated plan that was
+      -- made with @--exclude@.
       RunDown !(Maybe FilePath) !Bool !ReportFormat
     | RunTree
     | RunDAG
@@ -874,20 +876,20 @@ runCommandParser =
                     <> Options.Applicative.help helpText
                 )
             )
-    forceStalePlanP =
+    forceStalePlanP helpText =
         switch
             ( long "force-stale-plan"
-                <> Options.Applicative.help "Proceed even if the plan's directive digest doesn't match stdin."
+                <> Options.Applicative.help helpText
             )
     downP =
         RunDown
             <$> planP "A `query plan`-emitted Plan: leave its excluded nodes standing, or take down only the nodes it names (`query plan --only`). A selected node that one left standing stands on stays too, and the exit code is then 1."
-            <*> forceStalePlanP
+            <*> forceStalePlanP "Proceed even if the plan's directive digest doesn't match stdin. Not for a plan made with --exclude, which is always refused then: nodes it has never heard of would be taken down. Make the plan again."
             <*> reportFormatP
     upP =
         RunUp
             <$> planP "A `query plan`-emitted Plan: skip its excluded nodes, or run only the nodes it names (`query plan --only`)."
-            <*> forceStalePlanP
+            <*> forceStalePlanP "Proceed even if the plan's directive digest doesn't match stdin."
             <*> reportFormatP
             <*> maintenanceWindowsP "Nodes marked disruptive run only inside these windows (repeatable); outside them they are skipped and reported on stderr. DAY is Mon..Sun; a start later than the end crosses midnight; the zone is a fixed offset, UTC by default."
             <*> overrideWindowP
@@ -1209,7 +1211,7 @@ execCommandOrSeedHooked hooks serveR r rewrites0 genBase traceBase cmd = do
         (Run (RunUp (Just planPath) forceStale fmt wins override phase asking)) -> withAsk asking $ \ask -> do
             (upR, sayContained) <- countingContained (updownFor fmt)
             result <- listening fmt $ withGraphAndBytes $ \dirBytes op -> do
-                plan <- planFor stdout planPath forceStale dirBytes
+                plan <- planFor TurnUp stdout planPath forceStale dirBytes
                 runUp ask upR (windowsFor wins override) phase (Just plan) op
             sayContained
             exitWithVerdict result
@@ -1238,7 +1240,7 @@ execCommandOrSeedHooked hooks serveR r rewrites0 genBase traceBase cmd = do
             when (not result) exitFailure
         (Run (RunDown (Just planPath) forceStale fmt)) -> do
             result <- listening fmt $ withGraphAndBytes $ \dirBytes op -> do
-                plan <- planFor stderr planPath forceStale dirBytes
+                plan <- planFor TurnDown stderr planPath forceStale dirBytes
                 runDownPlan (updownFor fmt) plan op
             when (not result) exitFailure
         (Run RunTree) -> do
@@ -1629,36 +1631,21 @@ execCommandOrSeedHooked hooks serveR r rewrites0 genBase traceBase cmd = do
         Query.Plan (Query.digestBytes dirBytes) excluded patterns (if embed then Just (Text.decodeUtf8 (LBysteString.toStrict dirBytes)) else Nothing)
 
     {- | The plan of this file, if it was made for the directive with these
-    bytes, or for any when forced. Otherwise says why not, on the given handle,
-    and ends the process. -}
-    planFor :: Handle -> FilePath -> Bool -> LBysteString.ByteString -> IO Query.Plan
-    planFor h planPath forceStale dirBytes = do
+    bytes, or if it may be followed all the same ('PlanRun.followable').
+    Otherwise says why not, on the given handle, and ends the process. -}
+    planFor :: Direction -> Handle -> FilePath -> Bool -> LBysteString.ByteString -> IO Query.Plan
+    planFor direction h planPath forceStale dirBytes = do
         planBytes <- LBysteString.readFile planPath
         case eitherDecode planBytes of
             Left err -> do
                 hPutStrLn h ("failed to json-parse plan " <> planPath <> ": " <> err)
                 exitFailure
             Right plan -> do
-                let actual = Query.digestBytes dirBytes
-                let expected = Query.planDirectiveDigest plan
-                if actual == expected
-                    then pure ()
-                    else
-                        if forceStale
-                            then
-                                hPutStrLn h $
-                                    "warning: plan digest mismatch (plan expects "
-                                        <> Text.unpack expected
-                                        <> ", this directive hashes to "
-                                        <> Text.unpack actual
-                                        <> "); proceeding due to --force-stale-plan"
-                            else do
-                                hPutStrLn h $
-                                    "refusing to run stale plan: plan expects digest "
-                                        <> Text.unpack expected
-                                        <> ", but this directive hashes to "
-                                        <> Text.unpack actual
-                                exitFailure
+                case PlanRun.followable direction forceStale (Query.digestBytes dirBytes) plan of
+                    Left why -> do
+                        hPutStrLn h (Text.unpack why)
+                        exitFailure
+                    Right warning -> traverse_ (hPutStrLn h . Text.unpack) warning
                 pure plan
 
     -- what `status` answers is followed by the certificates, to whoever asked
