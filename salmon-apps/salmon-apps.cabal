@@ -374,6 +374,7 @@ test-suite salmon-apps-test
                     , Test.ControlPlanePatroniAlertsSpec
                     , Test.ControlPlanePatroniEtcdSpec
                     , Test.ControlPlaneTerraformSpec
+                    , Test.CloudrunRunSpec
                     , Test.CloudrunSpec
                     , Test.GpuTrainSpec
                     , Test.DevHostSpec

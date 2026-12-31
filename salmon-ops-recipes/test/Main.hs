@@ -81,6 +81,7 @@ import qualified Test.FollowSwitchSpec as FollowSwitchSpec
 import qualified Test.FollowSwitchVmSpec as FollowSwitchVmSpec
 import qualified Test.FollowSpec as FollowSpec
 import qualified Test.GcpObservabilitySpec as GcpObservabilitySpec
+import qualified Test.CloudRunRolloutSpec as CloudRunRolloutSpec
 import qualified Test.GcpQuietSpec as GcpQuietSpec
 import qualified Test.GpuTrainingRunSpec as GpuTrainingRunSpec
 import qualified Test.BucketteGateSpec as BucketteGateSpec
@@ -469,6 +470,7 @@ main = JWTSigningSpec.unlessSigningChild . AccountOrderingSpec.unlessAccountChil
             , FollowSwitchSpec.tests
             , FollowSpec.tests
             , GcpObservabilitySpec.tests
+            , CloudRunRolloutSpec.tests
             , GcpQuietSpec.tests
             , GpuTrainingRunSpec.tests
             , BucketteGateSpec.tests

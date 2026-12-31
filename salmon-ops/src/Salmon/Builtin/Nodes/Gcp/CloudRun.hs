@@ -14,30 +14,40 @@ module Salmon.Builtin.Nodes.Gcp.CloudRun (
     cloudRunService,
     interpretServiceDescribe,
     interpretServicePresence,
+    Rollout (..),
+    interpretRollout,
+    unmountedSecretVolumes,
+    secretMountPaths,
+    ApiNotReady (..),
+    apiNotReady,
+    worthRetrying,
+    deployingWith,
     Report (..),
     CloudRunCommand (..),
     cloudRunCommand,
 ) where
 
-import Control.Exception (throwIO)
+import Control.Exception (Exception, SomeException, fromException, throwIO)
 import Data.Aeson (Value (..), eitherDecodeStrict)
 import qualified Data.Aeson.Key as Key
 import qualified Data.Aeson.KeyMap as KeyMap
+import Data.ByteString (ByteString)
+import Data.Char (isAsciiLower, isAsciiUpper, isDigit)
 import Data.Foldable (toList)
 import Data.Map (Map)
 import qualified Data.Map as Map
-import Data.Maybe (mapMaybe)
+import Data.Maybe (isJust, mapMaybe)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
 import qualified Data.Text.Encoding.Error as TextError
 import GHC.IO.Exception (ExitCode (..))
 import System.Process.ByteString (readCreateProcessWithExitCode)
-import System.Process.ListLike (proc)
+import System.Process.ListLike (CreateProcess)
 
 import Salmon.Actions.UpDown (CheckResult (..))
 import Salmon.Builtin.Extension
-import Salmon.Builtin.Nodes.Binary (Binary, Command (..), withBinary)
+import Salmon.Builtin.Nodes.Binary (Binary, Command (..), CommandFailed (..), withBinary, withBinaryArgAtUp)
 import qualified Salmon.Builtin.Nodes.Binary as Binary
 import Salmon.Builtin.Nodes.Gcp.Core (OwnerLabel (..), Project (..), Region (..), gcloudProc, renderOwnerLabel, withProject, withRegion)
 import qualified Salmon.Builtin.Nodes.Gcp.Core as Core
@@ -185,11 +195,19 @@ data CloudRunService = CloudRunService
     }
     deriving (Eq, Show)
 
--- | Deploys a CloudRun service from an image already pushed to Artifact
--- Registry.
+{- | Deploys a CloudRun service from an image already pushed to Artifact
+Registry.
+
+A deploy is made once per @up@, unless gcloud says that the Cloud Run API
+itself is not usable yet ('worthRetrying'): each deploy makes a revision, so
+one whose container cannot start would leave six of them.
+
+A deploy that sets secrets over a service that mounts some takes those mounts
+off first ('RunDeployRemounting'), or gcloud leaves their volumes behind.
+-}
 cloudRunService :: Reporter Report -> Track' (Binary "gcloud") -> CloudRunService -> Op
 cloudRunService r gcloudTrack svc =
-    withBinary gcloudTrack cloudRunCommand (RunDeploy svc) $ \deploy ->
+    withBinaryArgAtUp gcloudTrack cloudRunCommand $ \deploy ->
         withBinary gcloudTrack cloudRunCommand (RunDelete svc) $ \delete ->
             op "gcp-cloudrun-service" nodeps $ \actions ->
                 actions
@@ -199,7 +217,7 @@ cloudRunService r gcloudTrack svc =
                         | Just owner <- [svc.crsOptions.croOwner]
                         ]
                     , ref = mkRef "gcp-cloudrun-service" (svc.crsProject.projectId, svc.crsRegion.regionName, svc.crsName)
-                    , up = refusingForeign >> Core.retryingIO Core.afterEnableRetries Core.afterEnableDelay (deploy r')
+                    , up = deployingWith Core.afterEnableRetries Core.afterEnableDelay refusingForeign readSecretMounts svc (\cmd -> deploy cmd (contramap (RunCloudRunCommand cmd) r))
                     , -- Presence, not the image: a service running an older
                       -- image than the one declared is still there to delete.
                       -- Checking the image here made `down` skip every service
@@ -215,19 +233,19 @@ cloudRunService r gcloudTrack svc =
     -- Asked through a listing, not @describe@: a listing that finds nothing
     -- exits 0 with an empty array, where a failed @describe@ cannot be told
     -- from a service that is not there.
-    readOwnership :: OwnerLabel -> IO Ownership
+    readOwnership :: OwnerLabel -> IO (Ownership, ByteString)
     readOwnership owner = do
-        (code, out, _err) <-
+        (code, out, err) <-
             readCreateProcessWithExitCode
                 (prepare cloudRunCommand (RunListNamed svc))
                 ""
-        pure (interpretOwnership owner svc.crsName code (Text.decodeUtf8With TextError.lenientDecode out))
+        pure (interpretOwnership owner svc.crsName code (Text.decodeUtf8With TextError.lenientDecode out), err)
 
     refusingForeign :: IO ()
     refusingForeign = case svc.crsOptions.croOwner of
         Nothing -> pure ()
         Just owner -> do
-            ownership <- readOwnership owner
+            (ownership, err) <- readOwnership owner
             case ownership of
                 Absent -> pure ()
                 Ours -> pure ()
@@ -238,13 +256,15 @@ cloudRunService r gcloudTrack svc =
                             <> " exists without the label "
                             <> renderOwnerLabel owner
                             <> "; refusing to deploy over a service this declaration did not make"
-                Undetermined why ->
-                    throwIO . userError . Text.unpack $
-                        "could not establish whose CloudRun service " <> svc.crsName <> " is (" <> why <> "); not deploying"
+                Undetermined why
+                    | apiNotReady err -> throwIO (ApiNotReady (undetermined <> ": the Cloud Run API is not enabled, or not yet"))
+                    | otherwise -> throwIO (userError (Text.unpack undetermined))
+                  where
+                    undetermined = "could not establish whose CloudRun service " <> svc.crsName <> " is (" <> why <> "); not deploying"
 
     deletingOurs :: OwnerLabel -> IO () -> IO ()
     deletingOurs owner act = do
-        ownership <- readOwnership owner
+        (ownership, _err) <- readOwnership owner
         case ownership of
             Ours -> act
             Absent -> pure ()
@@ -263,6 +283,17 @@ cloudRunService r gcloudTrack svc =
                 ""
         pure (code, Text.decodeUtf8 out)
 
+    -- Only a deploy that sets secrets replaces their mounts, so only that one
+    -- asks. A describe that fails (no such service, most often) is no mount.
+    readSecretMounts :: IO [Text]
+    readSecretMounts
+        | null svc.crsOptions.croSecrets = pure []
+        | otherwise = do
+            (code, out) <- describeService
+            pure $ case (code, eitherDecodeStrict (Text.encodeUtf8 out)) of
+                (ExitSuccess, Right v) -> secretMountPaths v
+                _ -> []
+
     checkService :: IO CheckResult
     checkService = uncurry (interpretServiceDescribe svc) <$> describeService
 
@@ -270,7 +301,7 @@ cloudRunService r gcloudTrack svc =
 exit code and output, split out for testability.
 
 The service is satisfied only when what it runs is what was declared, in
-four respects, each compared /exactly/ against the service's template (the
+these respects, the first four compared /exactly/ against the service's template (the
 revision a deploy would create):
 
 * __the image__, by equality: @img:1@ is not @img:10@, which a substring
@@ -287,6 +318,17 @@ revision a deploy would create):
   0) and 'croCpuAlwaysAllocated' against @run.googleapis.com/cpu-throttling@
   being @false@. An undeclared knob is not compared, the same way it is not
   passed to the deploy, so whatever the service has is left alone.
+
+* __the last deploy__ ('interpretRollout'): Cloud Run takes a new template
+  first and starts its revision after, so the template alone says "deployed"
+  while an older revision serves. One that failed is a 'Failure', one still
+  going is 'Unknown', and a @status@ that does not say changes nothing.
+* __secret volumes nothing mounts__, when the declaration has 'croSecrets':
+  the next deploy removes them. Without 'croSecrets' it would not, so they
+  are not reported.
+
+The traffic is not read: a service pinned to an older revision stays pinned
+through a deploy, which could then never satisfy this check.
 
 Every drift is named in the 'Failure', which is what makes @run up@ deploy
 again. The reason gives names, never an environment variable's value: those
@@ -306,9 +348,173 @@ interpretServiceDescribe svc ExitSuccess outText =
                 | Just owner <- svc.crsOptions.croOwner
                 , Map.lookup owner.ownerKey (labelsOf v) /= Just owner.ownerValue ->
                     Failure ("CloudRun service found without the label " <> renderOwnerLabel owner <> ": not made by this declaration")
-                | otherwise -> case drifts svc tmpl of
-                    [] -> Success
-                    ds -> Failure ("CloudRun service found but differs from what is declared: " <> Text.intercalate "; " ds)
+                | otherwise -> case (drifts svc tmpl, interpretRollout v) of
+                    ([], RolloutRunning) -> Unknown
+                    (ds, rollout) -> verdict (ds <> failedRollout rollout <> leftovers v)
+  where
+    verdict [] = Success
+    verdict ds = Failure ("CloudRun service found but differs from what is declared: " <> Text.intercalate "; " ds)
+
+    failedRollout (RolloutFailed why) = [why <> "; `gcloud run services describe " <> svc.crsName <> "` has the message"]
+    failedRollout _ = []
+
+    leftovers v =
+        [ "secret volumes that no container mounts: " <> Text.intercalate ", " names
+        | not (null svc.crsOptions.croSecrets)
+        , names@(_ : _) <- [unmountedSecretVolumes v]
+        ]
+
+-- | How the service's last deploy went, as far as its @status@ says.
+data Rollout
+    = -- | the newest revision is ready
+      RolloutDone
+    | -- | Cloud Run has not finished with it
+      RolloutRunning
+    | -- | it ended without a ready revision; the text is public
+      RolloutFailed Text
+    | -- | the @status@ is absent or does not say
+      RolloutUnsaid
+    deriving (Eq, Show)
+
+{- | Reads a service's @status@ in the order gcloud does
+(@api_lib\/run\/condition.py@): an @observedGeneration@ that is not the
+@generation@ means the conditions are about an earlier deploy; then the
+@Ready@ condition, @True@, @False@ or @Unknown@ (still going). A @Ready@
+service whose newest revision is not the ready one still runs an older one.
+
+A failure names the condition's @reason@, "one-word CamelCase" in the API's
+documentation, and only when it is one. The @message@ next to it is free
+text, which may quote a command line or whatever the container's start-up
+was given, so it is never shown.
+-}
+interpretRollout :: Value -> Rollout
+interpretRollout v
+    | Just seen <- number =<< objectField "observedGeneration" status
+    , Just wanted <- number =<< (objectField "generation" =<< objectField "metadata" v)
+    , seen /= wanted =
+        RolloutRunning
+    | otherwise = case fmap Text.toLower . textField "status" =<< ready of
+        Just "false" -> RolloutFailed ("the last deploy did not become ready (" <> reason <> ")" <> revisions)
+        Just "unknown" -> RolloutRunning
+        Just "true"
+            | behind -> RolloutFailed ("the newest revision is not the ready one" <> revisions)
+            | otherwise -> RolloutDone
+        _
+            | behind -> RolloutRunning
+            | otherwise -> RolloutUnsaid
+  where
+    status = maybe Null id (objectField "status" v)
+    ready = case objectField "conditions" status of
+        Just (Array cs) -> case [c | c <- toList cs, textField "type" c == Just "Ready"] of
+            (c : _) -> Just c
+            [] -> Nothing
+        _ -> Nothing
+    reason = case textField "reason" =<< ready of
+        Just t | isWord t -> t
+        _ -> "no reason given"
+    isWord t = not (Text.null t) && Text.length t <= 64 && Text.all (\c -> isAsciiLower c || isAsciiUpper c || isDigit c) t
+    created = nonEmpty "latestCreatedRevisionName"
+    latestReady = nonEmpty "latestReadyRevisionName"
+    nonEmpty k = case textField k status of
+        Just t | not (Text.null t) -> Just t
+        _ -> Nothing
+    behind = isJust created && isJust latestReady && created /= latestReady
+    revisions = case (created, latestReady) of
+        (Just c, Just y) | c /= y -> ": the newest revision is " <> c <> ", the last ready one " <> y
+        (Just c, Nothing) -> ": the newest revision is " <> c <> ", and none was ever ready"
+        _ -> ""
+    number (Number n) = Just n
+    number _ = Nothing
+
+textField :: Text -> Value -> Maybe Text
+textField k v = case objectField k v of
+    Just (String t) -> Just t
+    _ -> Nothing
+
+arrayField :: Text -> Value -> [Value]
+arrayField k v = case objectField k v of
+    Just (Array xs) -> toList xs
+    _ -> []
+
+-- | The revision template's @spec@, 'Null' when there is none.
+templateSpec :: Value -> Value
+templateSpec v = maybe Null id (objectField "spec" v >>= objectField "template" >>= objectField "spec")
+
+-- | The names of the template's volumes that hold a secret.
+secretVolumes :: Value -> [Text]
+secretVolumes v = [n | vol <- arrayField "volumes" (templateSpec v), isJust (objectField "secret" vol), Just n <- [textField "name" vol]]
+
+-- | The secret volumes of a service that none of its containers mounts.
+unmountedSecretVolumes :: Value -> [Text]
+unmountedSecretVolumes v = filter (`notElem` mounted) (secretVolumes v)
+  where
+    mounted = [n | c <- arrayField "containers" (templateSpec v), m <- arrayField "volumeMounts" c, Just n <- [textField "name" m]]
+
+{- | Where the container that a deploy changes mounts secret volumes. That is
+the only container or, of several, the one with a port, as gcloud picks it
+(@api_lib\/run\/container_resource.py@).
+-}
+secretMountPaths :: Value -> [Text]
+secretMountPaths v = case arrayField "containers" (templateSpec v) of
+    [c] -> paths c
+    cs | (c : _) <- filter (not . null . arrayField "ports") cs -> paths c
+    _ -> []
+  where
+    paths c =
+        [ p
+        | m <- arrayField "volumeMounts" c
+        , Just n <- [textField "name" m]
+        , n `elem` secretVolumes v
+        , Just p <- [textField "mountPath" m]
+        ]
+
+{- | The part of @up@ that decides what to run and whether to run it again,
+split out for testability: ask whose the service is (which throws when it is
+somebody else's), read its secret mounts, deploy; all of it again, at most
+@attempts@ times @delay@ microseconds apart, while 'worthRetrying'.
+-}
+deployingWith :: Int -> Int -> IO () -> IO [Text] -> CloudRunService -> (CloudRunCommand -> IO ()) -> IO ()
+deployingWith attempts delay refuse readMounts svc deploy =
+    Core.retryingWhen worthRetrying attempts delay $ do
+        refuse
+        mounts <- readMounts
+        deploy (if null mounts then RunDeploy svc else RunDeployRemounting svc mounts)
+
+-- | The Cloud Run API could not be asked, for a reason that passes ('apiNotReady').
+newtype ApiNotReady = ApiNotReady Text
+
+instance Show ApiNotReady where
+    show (ApiNotReady why) = Text.unpack why
+
+instance Exception ApiNotReady
+
+-- | Whether a failed attempt is one that waiting mends: see 'apiNotReady'.
+worthRetrying :: SomeException -> Bool
+worthRetrying e
+    | Just (ApiNotReady _) <- fromException e = True
+    | Just failed <- fromException e = apiNotReady (commandFailed_stderr failed)
+    | otherwise = False
+
+{- | Whether gcloud's standard error says that the __Cloud Run API__ refused
+the call itself, as it does for a while after it is enabled: it is disabled
+or was never used (Google's own text says to wait and retry), or a @run.*@
+permission is denied @(or it may not exist)@, which a project owner got from
+a fresh API (@resources\/gcp-toy-validation.md@).
+
+Not another API's disabled message nor another service's permission: those
+reach a deploy through a revision that could not start (an image or a secret
+it may not read), and each retry would make one more. For the same reason
+nothing is worth a retry once gcloud speaks of a revision.
+-}
+apiNotReady :: ByteString -> Bool
+apiNotReady err = not madeRevision && (disabled || denied)
+  where
+    said = Text.unwords (Text.words (Text.decodeUtf8With TextError.lenientDecode err))
+    has = (`Text.isInfixOf` said)
+    madeRevision = has "Revision '" || has "Creating Revision"
+    disabled = has "/apis/api/run.googleapis.com/overview" || has "API [run.googleapis.com] not enabled on project"
+    -- each piece is about one permission: what one said is not read as another's
+    denied = or ["run." `Text.isPrefixOf` p && "(or it may not exist)" `Text.isInfixOf` p | p <- drop 1 (Text.splitOn "Permission '" said)]
 
 -- | A service's own labels (@metadata.labels@), GCP's included.
 labelsOf :: Value -> Map Text Text
@@ -419,6 +625,14 @@ interpretServicePresence ExitSuccess _ = Success
 
 data CloudRunCommand
     = RunDeploy CloudRunService
+    | {- | the same deploy, over a service that mounts secrets at these paths:
+      it takes the mounts off first. @--set-secrets@ replaces them all
+      either way, but gcloud (596.0.2, @SecretVolumeChanges.Adjust@) takes
+      the volumes they had for another container's, and leaves them in the
+      service with nothing mounting them. Volumes that hold no secret, and
+      their mounts, are not touched.
+      -}
+      RunDeployRemounting CloudRunService [Text]
     | RunDescribe CloudRunService
     | RunDelete CloudRunService
     | -- | the services of the region that have this one's name: none, or one
@@ -450,25 +664,8 @@ optionArgs opts =
 
 cloudRunCommand :: Command "gcloud" CloudRunCommand
 cloudRunCommand = Command $ \cmd -> case cmd of
-    RunDeploy svc ->
-        gcloudProc $
-            withProject svc.crsProject
-                ( withRegion svc.crsRegion
-                    ( [ "run"
-                      , "deploy"
-                      , Text.unpack svc.crsName
-                      , "--image"
-                      , Text.unpack svc.crsImage
-                      , "--service-account"
-                      , Text.unpack svc.crsServiceAccount
-                      , "--ingress"
-                      , Text.unpack (renderIngress svc.crsIngress)
-                      ]
-                        <> concatMap (\(k, v) -> ["--set-env-vars", Text.unpack k <> "=" <> Text.unpack v]) (Map.toList svc.crsEnv)
-                        <> maybe [] (\n -> ["--max-instances", show n]) svc.crsMaxInstances
-                        <> optionArgs svc.crsOptions
-                    )
-                )
+    RunDeploy svc -> deploying svc []
+    RunDeployRemounting svc paths -> deploying svc ["--remove-volume-mount", Text.unpack (Text.intercalate "," paths)]
     RunDescribe svc ->
         gcloudProc $
             withProject svc.crsProject
@@ -502,4 +699,26 @@ cloudRunCommand = Command $ \cmd -> case cmd of
                     , "metadata.name=" <> Text.unpack svc.crsName
                     , "--format=json"
                     ]
+                )
+  where
+    deploying :: CloudRunService -> [String] -> CreateProcess
+    deploying svc extra =
+        gcloudProc $
+            withProject svc.crsProject
+                ( withRegion svc.crsRegion
+                    ( [ "run"
+                      , "deploy"
+                      , Text.unpack svc.crsName
+                      , "--image"
+                      , Text.unpack svc.crsImage
+                      , "--service-account"
+                      , Text.unpack svc.crsServiceAccount
+                      , "--ingress"
+                      , Text.unpack (renderIngress svc.crsIngress)
+                      ]
+                        <> concatMap (\(k, v) -> ["--set-env-vars", Text.unpack k <> "=" <> Text.unpack v]) (Map.toList svc.crsEnv)
+                        <> maybe [] (\n -> ["--max-instances", show n]) svc.crsMaxInstances
+                        <> optionArgs svc.crsOptions
+                        <> extra
+                    )
                 )

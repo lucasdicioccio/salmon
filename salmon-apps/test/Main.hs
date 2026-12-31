@@ -3,6 +3,7 @@ module Main (main) where
 import Test.Tasty (defaultMain, testGroup)
 
 import qualified Test.ClickHouseToySpec as ClickHouseToySpec
+import qualified Test.CloudrunRunSpec as CloudrunRunSpec
 import qualified Test.CloudrunSpec as CloudrunSpec
 import qualified Test.GpuTrainSpec as GpuTrainSpec
 import qualified Test.ControlPlanePatroniAlertsSpec as ControlPlanePatroniAlertsSpec
@@ -41,6 +42,7 @@ main =
         testGroup
             "salmon-apps"
             [ ClickHouseToySpec.tests
+            , CloudrunRunSpec.tests
             , CloudrunSpec.tests
             , GpuTrainSpec.tests
             , ControlPlaneSpec.tests

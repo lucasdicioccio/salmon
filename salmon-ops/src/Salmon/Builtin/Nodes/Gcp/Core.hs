@@ -44,6 +44,7 @@ module Salmon.Builtin.Nodes.Gcp.Core (
 
     -- * eventual consistency
     retryingIO,
+    retryingWhen,
     afterEnableRetries,
     afterEnableDelay,
 
@@ -475,13 +476,20 @@ failing the whole traversal, since a one-shot driver has no other way to
 wait. A genuine permission error still fails the node, just later.
 -}
 retryingIO :: Int -> Int -> IO () -> IO ()
-retryingIO attempts delay act = do
+retryingIO = retryingWhen (const True)
+
+{- | 'retryingIO' for the failures the predicate accepts only; any other is
+rethrown at once. For an action that leaves something behind each time it
+fails, or fails slowly: a Cloud Run deploy makes a revision per attempt.
+-}
+retryingWhen :: (SomeException -> Bool) -> Int -> Int -> IO () -> IO ()
+retryingWhen worthIt attempts delay act = do
     result <- try act
     case result of
         Right () -> pure ()
         Left (e :: SomeException)
-            | attempts <= 1 -> throwIO e
-            | otherwise -> threadDelay delay >> retryingIO (attempts - 1) delay act
+            | attempts <= 1 || not (worthIt e) -> throwIO e
+            | otherwise -> threadDelay delay >> retryingWhen worthIt (attempts - 1) delay act
 
 -- | Attempts for a create that may follow an API enablement: 6 over ~50s.
 afterEnableRetries :: Int
