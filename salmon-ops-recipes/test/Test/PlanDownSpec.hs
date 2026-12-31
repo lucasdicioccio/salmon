@@ -30,7 +30,7 @@ import Data.Text (Text)
 import qualified Data.Text as Text
 import System.Directory (doesFileExist)
 import System.FilePath ((</>))
-import Test.QuickCheck (Gen, Property, Testable, choose, conjoin, counterexample, cover, elements, forAll, frequency, ioProperty, sublistOf, (===), (==>))
+import Test.QuickCheck (Gen, Property, Testable, choose, conjoin, counterexample, cover, elements, forAll, frequency, ioProperty, sublistOf, withMaxSuccess, (===), (==>))
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (Assertion, assertBool, assertEqual, assertFailure, testCase)
 import Test.Tasty.QuickCheck (testProperty)
@@ -48,6 +48,7 @@ import Salmon.Op.Eval (expand)
 import Salmon.Op.Ref (Ref, mkRef, shortRef, unRef)
 import Salmon.Op.Rewrite (Phase (..), Rewrite)
 import qualified Salmon.Op.Rewrite as Rewrite
+import Salmon.Op.Status (Direction (..))
 import Salmon.Reporter (silent)
 
 import Test.GraphFixture (Shape (..), generate, nodeRef)
@@ -79,6 +80,12 @@ tests =
             , testProperty "the patterns that match nothing are found" prop_idlePatterns
             ]
         , testGroup
+            "Layer 0: an outdated plan"
+            [ testProperty "one made with --exclude never takes a node down, forced or not" prop_staleExcludeTakesNothing
+            , testProperty "its refusal names both digests and says what to do" prop_staleExcludeSays
+            , testProperty "everything else is answered as before: any fresh plan, --only, all of run up" prop_followedAsBefore
+            ]
+        , testGroup
             "Layer 0: rewrites"
             [ testProperty "a rewrite that batches takes down no node that stays, nor one under it" prop_batches
             , testProperty "one that does not heed the plan is refused, or does no harm" prop_greedyBatches
@@ -95,7 +102,10 @@ tests =
             , testCase "--exclude: the node stays, and so does what it shares with the others" cliExclude
             , testCase "a selected node whose teardown fails: what it stands on stays" cliFailure
             , testCase "a stale plan: refused, nothing taken down" cliStale
-            , testCase "--force-stale-plan: the digest is not looked at, all the rest is" cliForced
+            , testCase "--force-stale-plan with --only: the digest is not looked at, all the rest is" cliForced
+            , testCase "a stale plan made with --exclude: refused, also when forced or in an older file" cliForcedExclude
+            , testProperty "whatever the graph, what is excluded and what changed: likewise" prop_cliStaleExclude
+            , testCase "a fresh plan made with --exclude: --force-stale-plan changes nothing" cliForcedFresh
             , testCase "--force-stale-plan without a plan is refused" cliForceAlone
             , testCase "a root or an excluded node that is gone: refused, also when forced" cliGone
             , testCase "a plan that leaves nothing out, or not what it was told to: refused" cliIdlePlans
@@ -327,6 +337,66 @@ prop_idlePatterns = onSituation $ \_ graph dag -> do
     pure (Query.idlePatterns (runIdentity (expand graph)) computed (good <> bad) === bad)
 
 -------------------------------------------------------------------------------
+-- An outdated plan
+
+-- | A plan with exclusions, made on one graph and used on another. The refs
+-- are numbered alike in all graphs, so many of the excluded nodes are in both.
+data Outdated = Outdated
+    { outPlan :: Query.Plan
+    , outGraph :: Selection
+    , outForced :: Bool
+    }
+    deriving (Show)
+
+genOutdated :: Gen Outdated
+genOutdated = do
+    made <- genSelection
+    now <- genSelection
+    let refs = Dag.dagOrder (foldOf (graphOf made.selCase))
+    excluded <- frequency [(2, (: []) <$> elements refs), (1, pure made.selRoots)]
+    let others = filter (`notElem` excluded) refs
+        withRoots = [only others excluded | not (null others)]
+    plan <- frequency ((3, pure (excluding excluded)) : [(1, pure p) | p <- withRoots])
+    Outdated plan{Query.planDirectiveDigest = "made for " <> digestOf made} now <$> elements [True, True, False]
+
+digestOf :: Selection -> Text
+digestOf = Query.digestBytes . LC8.pack . show . (.selCase)
+
+prop_staleExcludeTakesNothing :: Property
+prop_staleExcludeTakesNothing = forAll genOutdated $ \o -> ioProperty $ do
+    let graph = graphOf o.outGraph.selCase
+        run = downWith [] Set.empty (Just o.outPlan) graph
+    p <- either (pure . Left . pure) (const run) (PlanRun.followable TurnDown o.outForced (digestOf o.outGraph) o.outPlan)
+    unchecked <- run
+    pure
+        . cover 15 (o.outForced && either (const False) (not . null . (.taken)) unchecked) "forced, and nothing else would stop it"
+        $ counterexample (show p) (either (const True) (null . (.taken)) p)
+
+prop_staleExcludeSays :: Property
+prop_staleExcludeSays = forAll genOutdated $ \o ->
+    case PlanRun.followable TurnDown o.outForced (digestOf o.outGraph) o.outPlan of
+        Right w -> counterexample ("followed: " <> show w) False
+        Left why ->
+            counterexample (show why) . conjoin $
+                [t `Text.isInfixOf` why | t <- ["refusing to run stale plan", o.outPlan.planDirectiveDigest, digestOf o.outGraph, "--exclude", "Make the plan again"]]
+
+prop_followedAsBefore :: Property
+prop_followedAsBefore =
+    forAll (frequency [(1, fromOld <$> genOldPlan), (1, genOnlyPlan), (4, (\p -> p{Query.planExcludedRefs = [], Query.planExcludedPatterns = []}) <$> genOnlyPlan)]) $ \plan ->
+        forAll ((,,) <$> elements [TurnUp, TurnDown] <*> elements [True, False] <*> elements [plan.planDirectiveDigest, "another"]) $ \(direction, forced, actual) ->
+            let excludes = null plan.planOnly || not (null plan.planExcludedRefs && null plan.planExcludedPatterns)
+                refusedNow = direction == TurnDown && excludes && actual /= plan.planDirectiveDigest
+             in cover 5 (direction == TurnDown && not excludes && forced && actual /= plan.planDirectiveDigest) "--only, outdated, forced" $
+                    not refusedNow ==> PlanRun.followable direction forced actual plan === before forced actual plan
+  where
+    -- what the command line did for both directions, to the letter
+    before :: Bool -> Text -> Query.Plan -> Either Text (Maybe Text)
+    before forced actual plan
+        | actual == plan.planDirectiveDigest = Right Nothing
+        | forced = Right (Just ("warning: plan digest mismatch (plan expects " <> plan.planDirectiveDigest <> ", this directive hashes to " <> actual <> "); proceeding due to --force-stale-plan"))
+        | otherwise = Left ("refusing to run stale plan: plan expects digest " <> plan.planDirectiveDigest <> ", but this directive hashes to " <> actual)
+
+-------------------------------------------------------------------------------
 -- Rewrites
 
 -- | Collects these nodes into one that takes them all down; the first
@@ -515,6 +585,62 @@ cliForced = do
         refused "a new node stands on them" =<< downPlan run ["--force-stale-plan"] topped
         removedIn dir >>= assertEqual "nothing" []
 
+-- | Refused for its age, and nothing of @directive@, which is up, went.
+refusedAsStale :: FilePath -> Ran -> LByteString.ByteString -> LByteString.ByteString -> Assertion
+refusedAsStale dir r madeFor directive = do
+    refused "a stale plan with exclusions" r
+    forM_ ["refusing to run stale plan", Text.unpack (Query.digestBytes madeFor), Text.unpack (Query.digestBytes directive), "Make the plan again"] (r `says`)
+    assertEqual "no report" "" r.out
+    removedIn dir >>= assertEqual "nothing" []
+
+cliForcedExclude :: Assertion
+cliForcedExclude = withUp larger $ \dir run -> do
+    let bothRefused = forM_ [[], ["--force-stale-plan"]] $ \force -> do
+            r <- downPlan run force larger
+            refusedAsStale dir r diamond larger
+    forM_ [["--exclude", "/app/data"], ["--only", "/app", "--only", "/app/conf", "--exclude", "/app/data"], []] $ \args -> do
+        planTo dir run args diamond
+        bothRefused
+    -- as a binary from before --only and --embed-directive wrote it
+    LByteString.writeFile (dir </> "plan.json") . Aeson.encode $
+        Aeson.object
+            [ "planDirectiveDigest" Aeson..= Query.digestBytes diamond
+            , "planExcludedRefs" Aeson..= [fixtureRef "data"]
+            , "planExcludedPatterns" Aeson..= ["/app/data" :: Text]
+            ]
+    bothRefused
+
+{- | A graph of the fixture in which the first node stands on all others, one of
+them to exclude, and where a new node is put for the graph to be another.
+-}
+genDirectives :: Gen ([(Int, [Int])], Int, Int)
+genDirectives = do
+    n <- choose (1, 7)
+    needs <- mapM (\i -> (,) i <$> sublistOf [i + 1 .. n - 1]) [0 .. n - 1]
+    parents <- mapM (\i -> (,) i <$> choose (0, i - 1)) [1 .. n - 1]
+    let linked = [(i, Set.toList (Set.fromList (ds <> [c | (c, p) <- parents, p == i]))) | (i, ds) <- needs]
+    (,,) linked <$> choose (0, n - 1) <*> choose (0, n - 1)
+
+-- | Three processes each, so not many.
+prop_cliStaleExclude :: Property
+prop_cliStaleExclude = withMaxSuccess 25 . forAll ((,) <$> genDirectives <*> elements [True, False]) $ \((g, excluded, under), force) ->
+    let name i = "n" <> Text.pack (show i)
+        nodesOf extra = [(name i, map name ds <> [e | i == under, e <- extra], []) | (i, ds) <- g]
+        madeFor = graphJson (nodesOf [])
+        now = graphJson (nodesOf ["new"] <> [("new", [], [])])
+     in ioProperty . withUp now $ \dir run -> do
+            planTo dir run ["--exclude", "#" <> Text.unpack (unRef (fixtureRef (name excluded)))] madeFor
+            r <- downPlan run ["--force-stale-plan" | force] now
+            refusedAsStale dir r madeFor now
+
+cliForcedFresh :: Assertion
+cliForcedFresh = withUp diamond $ \dir run -> do
+    planTo dir run ["--exclude", "/app/data"] diamond
+    r <- downPlan run ["--force-stale-plan"] diamond
+    refused "dir stays" r
+    r `saysNot` "stale"
+    removedIn dir >>= assertEqual "the two others" ["app", "conf"]
+
 cliForceAlone :: Assertion
 cliForceAlone = withUp diamond $ \dir run -> do
     r <- run ["run", "down", "--force-stale-plan"] diamond
@@ -523,12 +649,24 @@ cliForceAlone = withUp diamond $ \dir run -> do
     removedIn dir >>= assertEqual "nothing" []
 
 cliGone :: Assertion
-cliGone = forM_ [["--only", "/app/extra", "--only", "/app"], ["--exclude", "/app/extra", "--exclude", "/app/data"]] $ \args ->
+cliGone = do
     withUp diamond $ \dir run -> do
-        planTo dir run args larger
+        planTo dir run ["--only", "/app/extra", "--only", "/app"] larger
         refused "not forced" =<< downPlan run [] diamond
         r <- downPlan run ["--force-stale-plan"] diamond
-        refused "forced" r
+        r `says` "doesn't exist in this graph"
+        gone dir r
+    withUp diamond $ \dir run -> do
+        planTo dir run ["--exclude", "/app/extra", "--exclude", "/app/data"] larger
+        -- the same directive and another graph, as another binary makes of it
+        written <- LByteString.readFile (dir </> "plan.json")
+        plan <- either assertFailure pure (eitherDecode written)
+        LByteString.length written `seq` LByteString.writeFile (dir </> "plan.json") (Aeson.encode plan{Query.planDirectiveDigest = Query.digestBytes diamond})
+        gone dir =<< downPlan run [] diamond
+        gone dir =<< downPlan run ["--force-stale-plan"] diamond
+  where
+    gone dir r = do
+        refused "a node that is gone" r
         r `says` "refusing to run: "
         assertEqual "no report" "" r.out
         removedIn dir >>= assertEqual "nothing" []

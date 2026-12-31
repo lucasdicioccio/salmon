@@ -163,6 +163,9 @@
   gone, an `--exclude` that matches nothing, a plan that leaves nothing out. `run down` without a plan is unchanged.
   `CommandLine.RunDown` has two more fields (breaking for code that matches it); `PlanRun.chooseDown`, `PlanRun.tearDown`,
   `PlanRun.leftStanding` and `Query.idlePatterns` are new.
+* **`run down --plan` refuses an outdated plan made with `--exclude`, also with `--force-stale-plan`**: it says what to leave alone, so
+  nodes it has never heard of would be taken down. Nothing is touched, and the message names both digests; make the plan again. An outdated
+  plan made with `--only` alone can still be forced, and `run up` is unchanged. `PlanRun.followable` is new.
 * `Salmon.Actions.PlanRun`, `Query.resolveOnly` (new). Breaking for code that builds or matches these: `Query.Plan` gained `planOnly`
   (and lost its `Generic` instance), `CommandLine.QueryCommand` a `QueryPlanOnly`.
 

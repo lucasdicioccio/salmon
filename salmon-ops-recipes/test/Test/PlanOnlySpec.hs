@@ -38,6 +38,9 @@ module Test.PlanOnlySpec (
     says,
     saysNot,
     planTo,
+    genOldPlan,
+    fromOld,
+    genOnlyPlan,
 ) where
 
 import Control.Monad (forM_, unless, when)

@@ -184,7 +184,8 @@ handed. `run up --plan plan.json`:
 1. Reads the directive from stdin (unchanged).
 2. Recomputes `sha256` of the same canonical encoding and compares it to
    `planDirectiveDigest`. Mismatch → refuse to run (non-zero exit, loud
-   error naming both digests), unless `--force-stale-plan` is passed.
+   error naming both digests), unless `--force-stale-plan` is passed. (`run
+   down` refuses some plans even then: see "Going down".)
    This is the guard against the two-invocation race: if anything upstream
    (a re-run of `config` with different seed args, a change to the recipe
    binary between builds, ...) produced a different directive than the one
@@ -385,14 +386,15 @@ A plan that cannot be followed is refused as a whole: nothing is taken down, exi
 
 | Case | What happens |
 |---|---|
-| the digest does not match | refused without `--force-stale-plan`, which skips this check and nothing else |
+| the digest does not match, and the plan was made with `--only` alone | refused without `--force-stale-plan`, which skips this check and nothing else |
+| the digest does not match, and the plan was made with `--exclude` | refused, **also with `--force-stale-plan`**: such a plan says what to leave alone, so a node it has never heard of would be taken down. Make the plan again. The same for a plan made without `--only` (or by a binary that did not have it), whatever it excludes, and for `--only` with `--exclude`: that one would leave unknown nodes alone, but going down the doubt counts for keeping |
 | `--force-stale-plan` without `--plan` | refused. `run up` ignores it; here whoever forgot `--plan` would lose everything |
 | a root that is not in the graph any more | refused, as going up |
 | an excluded node that is not in the graph any more | refused with `--exclude`, where `run up` warns: the node to keep may be there under another ref, and would go. With `--only`, a warning: exclusions have no effect of their own there |
 | an `--exclude` that matches nothing | refused. `query plan` writes such a plan, and a typing error would destroy what was to be kept |
 | a plan that leaves nothing out | refused. It is what `query plan --select` writes, which does not read `--select`; a teardown of everything takes no plan |
 | a rewrite that made one node of selected and other nodes | refused for both kinds of plan |
-| a node the plan has never heard of (another binary, or `--force-stale-plan`) | with `--only` it is left alone, and holds what it stands on. **With `--exclude` it goes**, as everything that is not excluded does. For a teardown, `--only` is the safer one |
+| a node the plan has never heard of | with `--only` it is left alone, and holds what it stands on. With `--exclude` it would go, as everything that is not excluded does, which is why such a plan is not followed for another directive. **The digest is of the directive, not of the graph**: another binary can make another graph of the same directive, and then such a node goes. For a teardown, `--only` is the safer one |
 
 ## `query show` output sketch
 
@@ -430,6 +432,8 @@ Mirrors `run tree`'s indentation, annotating matched lines:
   **Settled:** the escape hatch stayed dumb. `--force-stale-plan` prints a
   warning naming both digests and applies `planExcludedRefs` as they are,
   without re-resolving the patterns.
+  **Decided (owner, 2026-12-31):** not for `run down` with a plan made with
+  `--exclude`, which is refused when outdated, forced or not.
 - Tag/dynamics-based addressing (nodes opting into stable labels via the
   existing `dynamics` field, independent of tree position) would be more
   refactor-resistant than path globs, but requires node authors to annotate
@@ -472,7 +476,8 @@ Mirrors `run tree`'s indentation, annotating matched lines:
   bytes across invocations, and a digest that could change between `query
   plan` and `run up` would refuse good plans. As a result, a directive that
   was reformatted, even with the same meaning, no longer matches its plan.
-  That errs on the safe side, and `--force-stale-plan` is the way past it.
+  That errs on the safe side, and `--force-stale-plan` is the way past it,
+  except going down with a plan made with `--exclude`: make that one again.
 - **`Plan` gained `planDirective`**, empty unless `query plan
   --embed-directive` fills it with the directive's bytes. That makes the plan
   a self-contained, replayable artifact, for example for an audit trail.

@@ -6860,6 +6860,11 @@ monoidal no-op used so dependency-free ops still typecheck uniformly.
     on a real recipe or machine, and together with `--ask`.
 - **`Actions/PlanRun.hs`, going down** (`run down --plan`, feature `ddfc3d35`): `chooseDown` decides, `tearDown` walks. The rules and
   the refusals are in `specs/advance-querying.md`, "Going down".
+  - **An outdated plan made with `--exclude` is refused, also with `--force-stale-plan`** (the owner's decision): it says what to leave
+    alone, so a node it has never heard of would be taken down. `followable` decides from the digest, for both directions; `run up` and
+    `--only` are as they were. The kind is read off `planOnly`: without it (also every plan of an older binary, and one that
+    excludes nothing) the plan is of that kind. `--only` with `--exclude` is refused too, to be on the safe side, though its unknown nodes
+    would stay. The digest is of the directive: another binary that makes another graph of the same one is not noticed.
   - **`downDag`'s gate does not hold anything.** A `Skippable` node releases what it stands on (`serve` relies on it: its skipped nodes
     are another seed's, or gone). So what must stay under a node that is left alone is worked out before the walk (`downHeld`), and the
     gate wants the nodes of `downGoes` and no other. `tearDown` then reports the held ones `Blocked`, and the left-alone ones `Skip`
@@ -6874,7 +6879,8 @@ monoidal no-op used so dependency-free ops still typecheck uniformly.
     `--force-stale-plan` without `--plan` are refused. Going up each of these applies too much, which a later pass repairs; going down
     it destroys what somebody wanted kept.
   - **Run:** `Test.PlanDownSpec`, properties as in `PlanOnlySpec` with teardowns that fail and rewrites that batch, drop edges and add
-    them, and `salmon-ops-plan-fixture`. **Not run:** on a real recipe or machine, and `run down --plan` over a deferred graph.
+    them, and `salmon-ops-plan-fixture` (outdated plans also as a property, over random graphs). **Not run:** on a real recipe or
+    machine, and `run down --plan` over a deferred graph.
 - **`Actions/Serve.hs`** is the long-running counterpart to the one-shot `upTree`: it keeps a
   `World` — a `worldLedger` of who's asked for what, a `worldMagma` of one representative per
   `Ref` (what each node *is*), a `NodeState` per node (a `Direction` it's wanted in plus whether
