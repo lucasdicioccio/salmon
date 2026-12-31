@@ -424,6 +424,39 @@ reads that marker and the file's owner and mode back, never its contents. On
 the second pass the upload should be a `Skip` (its check compares the remote
 file with the local one), which the script notes.
 
+### The host certificate run
+
+Not run yet. It is what `VmProvision`'s `TrustHostCertificates` waits for, and it
+costs what tier 2 costs (one `e2-micro` and one address, for as long as the
+run takes):
+
+```sh
+salmon-apps/scripts/gcp-toy-validate.sh -- \
+  --project YOUR_TOY_PROJECT \
+  --existing-project \
+  --ssh-source-range YOUR_ADDRESS/32 \
+  --tier 2 --host-certificates
+```
+
+What only this run can show:
+
+- that the guest writes its host keys to the guest attributes
+  (`hostkeys/ssh-ed25519`), how long after the boot, and that they are the
+  keys sshd then uses, on the image family the toy boots;
+- that `gcloud compute instances get-guest-attributes NAME
+  --query-path=hostkeys/ --format=json` prints what
+  `SshAccess.interpretGuestHostKeys` reads (a list of `namespace`, `key`,
+  `value`; the shape was written from Google's documentation);
+- that no organization policy forbids it
+  (`constraints/compute.disableGuestAttributesAccess`);
+- that `systemctl reload ssh` serves the certificate on that image.
+
+A green run has the usual tier-2 lines plus `vm: known by its host
+certificate as ...`, and its second pass skips `ssh-host-key-file`,
+`ssh-ca-sign-host`, `ssh-ca-known-hosts` and `ssh-host-certificate`. When the
+key cannot be read, `up` fails at `ssh-host-key-file` and nothing is sent to
+the VM.
+
 ## What the passes mean
 
 | Pass | What a clean result looks like | What a dirty one tells you |
@@ -601,12 +634,13 @@ secret file.
 - **The VM's own teardown is the project delete.** `down` removes the
   instance, the address and the firewall rule as declared nodes, but nothing
   checks that the guest was left in any particular state.
-- **Host identity is trust-on-first-use, per recipe.** The user is
-  authenticated by certificate, but the *host* is not: `VmProvision` keeps a
-  known-hosts file next to the client key and accepts a new host on sight.
-  Signing host certificates with the same CA would close that, and needs
-  `ssh-keygen -s -h` support in `Keys` plus a way to get each VM's host key
-  signed at boot.
+- **Host identity is trust-on-first-use unless `--host-certificates` is
+  given, and that flag has not been run against a real project yet.** Without
+  it `VmProvision` keeps a known-hosts file next to the client key and accepts
+  a new host on sight. With it, the VM's public host key is read from its
+  guest attributes, signed with the toy's CA, and only the certificate is
+  trusted ("The host certificate run" above). What was run is everything after
+  the reading, against a real sshd in a container, with a stand-in `gcloud`.
 - **The serverless-NEG backend is still unexercised.** Tier 3 drives
   `Gcp.LoadBalancing`'s `InstanceGroupBackend`; the `CloudRunBackend` branch
   (a serverless NEG in front of tier 1's Cloud Run service) renders but has

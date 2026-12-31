@@ -173,6 +173,14 @@ if [[ $TIER -ge 2 ]]; then
     echo "   reserved IP:     $VM_IP (re-issuing the directive with --vm-ip)"
     "$BIN" config "${CONFIG_ARGS[@]}" --vm-ip "$VM_IP" > "$DIRECTIVE" \
         || abort "salmon-gcp-toy config rejected --vm-ip $VM_IP" "the infrastructure is up: $BIN run down < $DIRECTIVE"
+    # with --host-certificates, this script knows the VM as the recipe does
+    HOST_CHECK=(-o StrictHostKeyChecking=accept-new)
+    if grep -q '"vmHostCertificates":true' "$DIRECTIVE"; then
+        VM_NAME="$PREFIX-vm.$(field vmZone).c.$PROJECT.internal"
+        HOST_CHECK=(-o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null -o "HostKeyAlias=$VM_NAME"
+            -o "UserKnownHostsFile=$WORKDIR/ssh/hosts/$VM_NAME.known_hosts")
+        VERDICT+=("vm: known by its host certificate as $VM_NAME, or none of the lines below could be read")
+    fi
 fi
 
 if run_pass up-1 up; then
@@ -222,7 +230,7 @@ fi
 # The VM half is only really proven by what the uploaded binary left behind.
 if [[ $TIER -ge 2 ]]; then
     echo "== verify the VM was provisioned by the uploaded binary"
-    marker=$(ssh -i "$WORKDIR/ssh/toy-client" -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 \
+    marker=$(ssh -i "$WORKDIR/ssh/toy-client" -o BatchMode=yes "${HOST_CHECK[@]}" -o ConnectTimeout=10 \
         "$VM_USER@$VM_IP" cat /var/lib/salmon-toy/provisioned 2>&1 | tail -1)
     echo "   /var/lib/salmon-toy/provisioned: $marker"
     # The remote `run up` streams its own report back over ssh, so the second
@@ -242,9 +250,9 @@ fi
 # file's owner and mode. Its contents are never fetched back.
 if [[ $TIER -ge 2 ]]; then
     echo "== verify the VM read the secret delivered to it"
-    secret_read=$(ssh -i "$WORKDIR/ssh/toy-client" -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 \
+    secret_read=$(ssh -i "$WORKDIR/ssh/toy-client" -o BatchMode=yes "${HOST_CHECK[@]}" -o ConnectTimeout=10 \
         "$VM_USER@$VM_IP" cat /var/lib/salmon-toy/secret-read 2>&1 | tail -1)
-    secret_stat=$(ssh -i "$WORKDIR/ssh/toy-client" -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 \
+    secret_stat=$(ssh -i "$WORKDIR/ssh/toy-client" -o BatchMode=yes "${HOST_CHECK[@]}" -o ConnectTimeout=10 \
         "$VM_USER@$VM_IP" sudo stat -c "'%U:%G %a'" /etc/salmon-toy/secret 2>&1 | tail -1)
     echo "   /var/lib/salmon-toy/secret-read: $secret_read"
     echo "   /etc/salmon-toy/secret:          $secret_stat"
@@ -269,7 +277,7 @@ if [[ $TIER -ge 2 ]] && grep -q '"peerInternalIp"' "$DIRECTIVE"; then
             --format='value(networkInterfaces[0].networkIP,networkInterfaces[0].accessConfigs[0].natIP)' 2>/dev/null || true)
         echo "   $name: internal, external = ${nic:-could not describe}"
     done
-    reached=$(ssh -i "$WORKDIR/ssh/toy-client" -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 \
+    reached=$(ssh -i "$WORKDIR/ssh/toy-client" -o BatchMode=yes "${HOST_CHECK[@]}" -o ConnectTimeout=10 \
         "$VM_USER@$VM_IP" cat /var/lib/salmon-toy/peer-reached 2>&1 | tail -1)
     echo "   /var/lib/salmon-toy/peer-reached: $reached"
     if [[ $reached == *"peer of $PROJECT"* ]]; then

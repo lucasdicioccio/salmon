@@ -9000,6 +9000,37 @@ without client options, the loop over scripted answers including the forget-on-m
 existing `ssh-available` card case. **Not run**: a probe against a host that answers, or across a reboot. No release
 or tag was cut: a caller pins the merge commit.
 
+**`SshHostCertificate`, `Keys.signHostKey`, `Keys.Certificate`, `Gcp.SshAccess.readGuestHostKey`, `VmProvision`'s
+`vmp_hostTrust`: an ssh host known before the first connection** (feature c2d6eac7; the reasons and who can read what:
+`specs/gcloud-support.md` section 5). An option: `AcceptNewHostKey` renders every node, edge and ssh option as before (pinned by a
+hash of the whole graph taken on master before the field existed). Load-bearing:
+- **No fallback.** Under `TrustHostCertificates` no connection is made with `accept-new`: `caClientOpts`/`pinnedClientOpts` leave
+  `optKnownHosts` empty (that field *means* accept-new, and ssh keeps the first value of an option) and put the strict options first
+  in `optExtra`. For the same reason `waitSshReachable`'s forget-and-retry on a changed key never applies there.
+- **The host is checked under a name** (`HostKeyAlias`), never the address; the name is the certificate's only principal.
+  `validHostName` refuses patterns: a certificate for `*` is good for every host of the CA.
+- **The key is believed because of where it was read** (`hkfRead`): GCP's API, or a file the operator checked. Never read it with
+  `ssh-keyscan` over the network it is to protect from.
+- **`Keys.signHostKey` reads its certificate** (`Keys.Certificate`, OpenSSH's wire format, no signature verified) where
+  `Keys.signKey` only looks whether the file is there; `signKey` is unchanged, so a *client* certificate is still never renewed nor
+  signed again by another CA.
+- **`installedHostCertificate`'s check is a real strict login** that reads the installed file, so it fails for a VM made again, a lost
+  or an older certificate. `up` never edits `sshd_config` without `sshd -t` on the result, puts its line first (a `HostCertificate`
+  inside a `Match` is refused by sshd), and signals `/run/sshd.pid` where systemd is not running.
+- The guest writes its host keys to the guest attributes at its first boot only (read in Google's guest agent's source): an existing
+  instance never does, hence `HostPublicKeyFile`.
+- `vmp_sshPort` other than 22 reaches the upload and the remote call only under `TrustHostCertificates`; before, and by default, only the
+  probe uses it.
+
+Run: Layer 0 and QuickCheck, `ssh-keygen` for real, and Layer 2 (`Test/SshHostCertificateSpec.hs`, a `debian:trixie` container with
+sshd): the right host let in at its first connection; refused, each: another key, another CA's certificate, another name's at the same
+address, an expired one, a copied one without the private key; the whole `provisionedVm` with a stand-in `gcloud`, twice; an impostor
+gets nothing; a VM made again, a renewal, a lost certificate, a broken `sshd_config`. **Not run**: anything against GCP (that the
+guest attributes hold the key, when, and the JSON `gcloud` prints), `systemctl reload` (the container has no systemd), another
+distribution's sshd, `run serve` renewing by itself. `salmon-gcp-toy --host-certificates` is the run that would tell
+(`resources/gcp-toy-validation.md`). `TunnelTurnup`'s `edge.gcp` stays on `AcceptNewHostKey`; that module was compiled, its tests
+were not run (the experimental package is not in the default build).
+
 `Gcp.CloudDns.managedZone` is a public Cloud DNS zone (`gcloud dns managed-zones`), keyed `"gcp-dns-zone" (project,
 zone name)`; enabling `dnsApi` is the caller's dependency, as for every `Gcp.*` node. Its `check` reads `describe
 --format json` and compares the DNS name (dot and case normalised by `fqdn`): a zone of that name serving another

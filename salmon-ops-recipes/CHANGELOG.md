@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+* **`SreBox.Gcp.VmProvision` can know a new VM before the first connection**, instead of accepting whatever host key answers:
+  `vmp_hostTrust = TrustHostCertificates (hostCertificates ca instance)`. The key the VM made is read through Google's API and signed here, and
+  every connection trusts that CA only. **Breaking for who builds a `VmProvisionConfig`**: the new field has to be given;
+  `AcceptNewHostKey` is what the recipe did, and renders what it did. Never run against GCP.
 * `SreBox.WireGuardMesh`, `SreBox.WireGuardVpn.serverVpn`: under `run serve` an interface that was re-created gets its private key and
   port back. **`run up` no longer runs `wg set` for them when both are in place** (`WireGuard.server`'s new `check`, `salmon-ops`).
 * **`SreBox.LlmServer`: a key file emptied after `run up` no longer opens the server at its next start.** The service looks at the file

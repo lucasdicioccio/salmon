@@ -168,6 +168,7 @@ data Seed = Seed
     , seedDnsZone :: Maybe Text
     , seedAccount :: Maybe Text
     , seedLbHttps :: Bool
+    , seedHostCertificates :: Bool
     }
     deriving (Eq, Show)
 
@@ -208,6 +209,7 @@ instance ParseRecord Seed where
                 <*> optional (strOption (long "dns-zone" <> metavar "DNS_NAME" <> Opt.help "tier 0: also create a public Cloud DNS zone for this domain and print the name servers it was assigned (cents per month); at tier 3, also point lb.DNS_NAME at the balancer"))
                 <*> optional (strOption (long "account" <> metavar "EMAIL" <> Opt.help "the account gcloud must be acting as; any other active account is refused before anything is created (Gcp.Core.declaredAccount)"))
                 <*> switch (long "lb-https" <> Opt.help "tier 3, with --dns-zone: also serve lb.DNS_NAME over HTTPS with a Google-managed certificate, through a host rule, a path rule and a second backend service with a longer timeout")
+                <*> switch (long "host-certificates" <> Opt.help "tier 2: read the VM's host key through GCP's API, sign it, and trust only that certificate, instead of accepting whatever host key answers first")
         -- xor: once one branch has matched, the other flag is rejected by the parser
         imageSourceP =
             (FromContainerfile <$> strOption (long "containerfile" <> metavar "PATH" <> Opt.help "tier 1: build this Containerfile, with its directory as build context"))
@@ -266,6 +268,8 @@ data VmConfig = VmConfig
     , vmSelfPath :: Self.SelfPath
     , vmMarkerPath :: FilePath
     -- ^ what the uploaded binary writes on the VM, as proof it ran there.
+    , vmHostCertificates :: Maybe Bool
+    -- ^ 'Maybe' so a directive written before the field existed still reads
     }
     deriving (Eq, Show, Generic)
 
@@ -372,6 +376,7 @@ configure = Configure $ \seed -> do
                             , vmIp = seed.seedVmIp
                             , vmSelfPath = self
                             , vmMarkerPath = "/var/lib/salmon-toy/provisioned"
+                            , vmHostCertificates = if seed.seedHostCertificates then Just True else Nothing
                             }
     peer <- case (seed.seedVmInternalIp, seed.seedPeerInternalIp) of
         (Nothing, Nothing) -> pure Nothing
@@ -386,6 +391,8 @@ configure = Configure $ \seed -> do
         _ -> fail "--vm-internal-ip and --peer-internal-ip go together: give both or neither"
     when (maybe False (not . validDnsName) seed.seedDnsZone) $
         fail "--dns-zone must be a domain name: dot-separated labels of [a-z0-9-], at least two"
+    when (seed.seedHostCertificates && seed.seedTier < 2) $
+        fail "--host-certificates needs --tier 2 or above"
     when (seed.seedLbHttps && (seed.seedTier < 3 || seed.seedDnsZone == Nothing)) $
         fail "--lb-https needs --tier 3 and --dns-zone: the certificate is for lb.DNS_NAME and is authorized through that zone"
     let lb =
@@ -895,6 +902,10 @@ provisioned spec vm = case vm.vmIp of
             , VmProvision.vmp_sshUser = vm.vmUser
             , VmProvision.vmp_sshHost = host
             , VmProvision.vmp_sshPort = 22
+            , VmProvision.vmp_hostTrust =
+                if hostCertified vm
+                    then VmProvision.TrustHostCertificates (VmProvision.hostCertificates (caKey spec) (gceInstance spec vm))
+                    else VmProvision.AcceptNewHostKey
             , VmProvision.vmp_prerequisites = vmPrerequisites spec vm
             , VmProvision.vmp_beforeCall = const []
             , VmProvision.vmp_remoteDir = "/home/" <> Text.unpack vm.vmUser
@@ -926,6 +937,9 @@ deliveredSecret spec vm ip opts =
 
 localSecretPath :: Spec -> FilePath
 localSecretPath spec = spec.workDir <> "/secrets/toy-secret"
+
+hostCertified :: VmConfig -> Bool
+hostCertified vm = vm.vmHostCertificates == Just True
 
 -- | The instance on its own, for what stands on the machine rather than on
 -- its being provisioned (the balancer's instance group).
@@ -1085,7 +1099,8 @@ instance taken to tier 3 keeps its account and its scopes, and
 -}
 gceInstance :: Spec -> VmConfig -> Compute.Instance
 gceInstance spec vm =
-    VmProvision.withStartupScriptFile (startupScriptPath spec) $
+    (if hostCertified vm then VmProvision.withGuestAttributes else id) $
+     VmProvision.withStartupScriptFile (startupScriptPath spec) $
       Compute.Instance
         { Compute.instanceName = vmName spec
         , Compute.instanceProject = projectOf spec

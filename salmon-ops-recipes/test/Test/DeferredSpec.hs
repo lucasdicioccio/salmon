@@ -324,6 +324,7 @@ vmConfig host =
         , VmProvision.vmp_sshUser = "deployer"
         , VmProvision.vmp_sshHost = host
         , VmProvision.vmp_sshPort = 22
+        , VmProvision.vmp_hostTrust = VmProvision.AcceptNewHostKey
         , VmProvision.vmp_prerequisites = []
         , VmProvision.vmp_beforeCall = const []
         , VmProvision.vmp_remoteDir = "/home/deployer"

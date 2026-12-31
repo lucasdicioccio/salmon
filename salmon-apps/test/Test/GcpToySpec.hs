@@ -46,6 +46,7 @@ tests =
         , testCase "the peer keeps the default account and scopes" peerUnchanged
         , testCase "tiers 1 and 3 log in to the registry through one node" oneLogin
         , testCase "no declaration collides with another" noConflicts
+        , testCase "--host-certificates: the host key is read, signed and installed before the probe; without it, none of it" hostCertificates
         , testCase "tier 1: the deploy waits for its API and account, every policy and channel for theirs" tierOneOrder
         ]
 
@@ -63,6 +64,7 @@ vm =
         , vmIp = Just "203.0.113.7"
         , vmSelfPath = Self.SelfPath "/usr/local/bin/salmon-gcp-toy"
         , vmMarkerPath = "/var/lib/salmon-toy/provisioned"
+        , vmHostCertificates = Nothing
         }
 
 lb :: LbConfig
@@ -100,6 +102,17 @@ dagOf = Dag.foldDag Dag.sameRepresentative . evalDeps . graph
   where
     graph :: Spec -> Op
     graph = run program
+
+hostCertificates :: IO ()
+hostCertificates = do
+    let on = specAt' (specAt 2)
+        specAt' s = s{vmConfig = Just vm{vmHostCertificates = Just True}}
+        identity = ["reads the ssh host key", "sign a SSH host key", "trusts an SSH CA", "its ssh host certificate"]
+    assertEqual "without the flag" [] (concatMap (`named` dagOf (specAt 2)) identity)
+    let dag = dagOf on
+    assertEqual "with it, one node each" [1, 1, 1, 1] (map (length . (`named` dag)) identity)
+    assertEqual "nothing collides" 0 (length (Dag.dagConflicts dag))
+    assertEqual "the metadata the guest needs" (Just "TRUE") (Map.lookup "enable-guest-attributes" (gceInstance on vm{vmHostCertificates = Just True}).instanceMetadata)
 
 -- | The refs of the nodes whose @help@ holds these words.
 named :: Text -> Dag.Dag Extension -> [Ref]
