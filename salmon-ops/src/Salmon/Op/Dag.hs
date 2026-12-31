@@ -100,6 +100,7 @@ import GHC.Records (HasField (..))
 import Salmon.Op.Actions
 import Salmon.Op.CardTemplate (isCardTemplate)
 import Salmon.Op.Contained (isContainedDynamic)
+import Salmon.Op.Exclusive (Exclusive)
 import Salmon.Op.KeptAtShutdown (isKeptAtShutdownDynamic)
 import Salmon.Op.KeptOnDown (isKeptOnDownDynamic, isRemovalOnDownDynamic)
 import Salmon.Op.PassHint (isPassHint)
@@ -846,11 +847,13 @@ dynamics, whose identity 'foldDag' does not need to track this way).
 -}
 showDynamic :: Dynamic -> String
 showDynamic d =
-    case (fromDynamic d :: Maybe Supervision, fromDynamic d :: Maybe Guard) of
-        (Just s, _) -> show s
+    case (fromDynamic d :: Maybe Supervision, fromDynamic d :: Maybe Guard, fromDynamic d :: Maybe Exclusive) of
+        (Just s, _, _) -> show s
         -- likewise by value: a guarded node whose hold set changed is a
         -- different node to tend. See "Salmon.Op.Guard".
-        (_, Just g) -> show g
+        (_, Just g, _) -> show g
+        -- and a declaration that lost its names to another one's is said so.
+        (_, _, Just x) -> show x
         _ -> show d
 
 representative ::

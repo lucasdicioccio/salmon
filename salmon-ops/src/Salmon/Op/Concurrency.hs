@@ -5,10 +5,10 @@ at once across one traversal (R6 in
 "Salmon.Actions.Concurrent" runs one thread per node and lets 'STM' order
 them: a node's thread blocks on its neighbours settling and then, once
 unblocked, runs its own work immediately. That is deliberately unbounded —
-the only thing standing between two nodes and running at once is an edge or a
-collection (see the module's own header) — which is fine for two nodes
-genuinely fighting over one resource (an edge fixes that) and is not what
-this module is for. What it does not help with is unbounded /width/: a wide
+the only thing standing between two nodes and running at once is an edge, a
+collection or a name they share ("Salmon.Op.Exclusive") — which is what two
+nodes genuinely fighting over one resource need, and is not what this module
+is for. What it does not help with is unbounded /width/: a wide
 DAG (many independent leaves — a large batch of files, say) spawns one
 thread per leaf, and every one of those threads reaches its own 'IO' action
 at once, which is a problem of machine capacity (CPU, file descriptors, an

@@ -69,9 +69,12 @@ import Data.Set (Set)
 import qualified Data.Set as Set
 import GHC.Records (HasField (..))
 
+import Salmon.Builtin.Extension (Extension)
+import qualified Salmon.Builtin.Extension as Extension
 import Salmon.Op.Actions (Act (..))
 import Salmon.Op.Dag (Dag)
 import qualified Salmon.Op.Dag as Dag
+import Salmon.Op.Exclusive (exclusive, exclusiveNames)
 import Salmon.Op.Ref (Ref)
 
 {- | What the traversal about to happen knows that the graph does not.
@@ -145,14 +148,16 @@ refs, or the second silently replaces the first.
 Members already standing in for something else are flattened through, so
 collections compose: collecting a collection names the original nodes, not
 the intermediate.
+
+The replacement needs what its members needed to themselves
+("Salmon.Op.Exclusive"): the names it does not declare itself are added.
 -}
 introduce ::
-    (HasField "ref" ext Ref) =>
-    Act ext ->
+    Act Extension ->
     Set Ref ->
-    Rewritten ext ->
-    Rewritten ext
-introduce act members r
+    Rewritten Extension ->
+    Rewritten Extension
+introduce declared members r
     | Set.null members = r
     | otherwise =
         Rewritten
@@ -165,5 +170,11 @@ introduce act members r
     -- taken from the node rather than passed alongside it: the drivers look
     -- a collection's members up by the ref the node carries, so the two
     -- diverging would silently gate the collection out of every pass.
-    into = getField @"ref" act.extension
+    into = act.extension.ref
+    act
+        | Set.null missing = declared
+        | otherwise = declared{extension = declared.extension{Extension.dynamics = exclusive (Set.toList missing) : declared.extension.dynamics}}
+    missing =
+        Set.unions [exclusiveNames m.extension | m <- Map.elems (Map.restrictKeys (Dag.dagNodes (computedDag r)) members)]
+            `Set.difference` exclusiveNames declared.extension
     flattened = Set.unions (fmap (membersOf r) (Set.toList members))

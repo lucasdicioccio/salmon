@@ -207,6 +207,7 @@ library
                    , Salmon.Builtin.Together
                    , Salmon.Op.Concurrency
                    , Salmon.Op.Dag
+                   , Salmon.Op.Exclusive
                    , Salmon.Op.Guard
                    , Salmon.Op.Question
                    , Salmon.Op.Contained

@@ -124,7 +124,8 @@ The rest of `Salmon.Op.*` lives in `salmon-ops/src/Salmon/Op/`:
   `run serve` honours). `Op = OpGraph Identity Actions'`. Build nodes with `op`, from
   `noop`/`nodeps`/`deps`. `Nodes/Filesystem.hs` is the canonical small example.
 - Drivers: `Actions/UpDown.hs` (sequential, `run up`/`run down`), `Actions/Concurrent.hs` (one
-  thread per node, STM scheduling, no concurrency cap: only an edge protects a shared resource),
+  thread per node, STM scheduling, no concurrency cap: only an edge, or a name both nodes declare with
+  `Op/Exclusive.hs`, protects a shared resource),
   `Actions/Upkeep.hs` (continuous tending), `Actions/Serve.hs` (the long-running loop: a `World`
   of ledger + magma + per-node state).
 - Failure containment: a failed `up` blocks its dependants; a failed `down` blocks its

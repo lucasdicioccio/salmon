@@ -201,6 +201,7 @@ import qualified Test.UiTailTemplateSpec as UiTailTemplateSpec
 import qualified Test.UpDownTextSpec as UpDownTextSpec
 import qualified Test.UpTreeSpec as UpTreeSpec
 import qualified Test.UpkeepRetentionSpec as UpkeepRetentionSpec
+import qualified Test.ExclusiveSpec as ExclusiveSpec
 import qualified Test.UpkeepSpec as UpkeepSpec
 import qualified Test.WindowSpec as WindowSpec
 import qualified Test.InjectChainSpec as InjectChainSpec
@@ -571,6 +572,7 @@ main = JWTSigningSpec.unlessSigningChild . AccountOrderingSpec.unlessAccountChil
             , UpDownTextSpec.tests
             , UpTreeSpec.tests
             , UpkeepSpec.tests
+            , ExclusiveSpec.tests
             , UpkeepRetentionSpec.tests
             , WindowSpec.tests
             , WrapperOrderingSpec.tests

@@ -55,13 +55,20 @@ they are read, reported and otherwise ignored.
 
 = Bounding width
 
-Ordering is unbounded by design (an edge or a collection is the only thing
-that ever serialises two nodes here — see "Salmon.Op.Concurrency"'s header
-for why that is deliberate and what it does not cover). Both drivers below
+Ordering is unbounded by design (an edge, a collection or a shared name is the
+only thing that ever serialises two nodes here — see "Salmon.Op.Concurrency"'s
+header for why that is deliberate and what it does not cover). Both drivers below
 take an optional 'ConcurrencyLimit' that bounds something orthogonal to
 ordering: how many nodes may be inside their own 'check'\/'up'\/'down' at
 once, across the whole pass. 'Nothing' reproduces this module's behaviour
 before the limit existed.
+
+= Names two nodes share
+
+A node that declares names ("Salmon.Op.Exclusive") takes them once its
+neighbours have settled and before a place of the limit, for its gate, its
+'check' and its action. While it waits for one it says so, once, as a line of
+its own ("Salmon.Builtin.NodeLog").
 -}
 module Salmon.Actions.Concurrent (
     upDagConcurrent,
@@ -83,10 +90,12 @@ import qualified Data.Text as Text
 import GHC.Records (HasField)
 
 import Salmon.Actions.UpDown (CheckResult (..), Gate, Outcome (..), Report (..), Requirement (..), containedIn, notUp, reportContained, requirement, runCheck, standingGatherings, trySync)
+import qualified Salmon.Builtin.NodeLog as NodeLog
 import Salmon.Op.Actions (Act (..))
 import Salmon.Op.Concurrency (ConcurrencyLimit, withConcurrencyLimit)
 import Salmon.Op.Dag (Dag)
 import qualified Salmon.Op.Dag as Dag
+import qualified Salmon.Op.Exclusive as Exclusive
 import Salmon.Op.Mailbox (Instruction (..), Mailbox)
 import qualified Salmon.Op.Mailbox as Mailbox
 import Salmon.Op.Question (Cause, Verdict (..))
@@ -109,7 +118,8 @@ upDagConcurrent ::
     ( HasField "up" ext (IO ())
     , HasField "check" ext (IO CheckResult)
     , HasField "ref" ext Ref
-    , -- read for the "Salmon.Op.Contained" marker only
+    , -- read for the "Salmon.Op.Contained" marker and the names of
+      -- "Salmon.Op.Exclusive" only
       HasField "dynamics" ext [Dynamic]
     ) =>
     Gate ext ->
@@ -185,6 +195,8 @@ downDagConcurrent ::
     forall ext.
     ( HasField "down" ext (IO ())
     , HasField "ref" ext Ref
+    , -- read for the names of "Salmon.Op.Exclusive" only
+      HasField "dynamics" ext [Dynamic]
     ) =>
     Gate ext ->
     Reporter (Report ext) ->
@@ -265,7 +277,7 @@ at every node.
 -}
 walkConcurrent ::
     forall ext.
-    (HasField "ref" ext Ref) =>
+    (HasField "ref" ext Ref, HasField "dynamics" ext [Dynamic]) =>
     Direction ->
     Reporter (Report ext) ->
     Map Ref Mailbox ->
@@ -342,7 +354,14 @@ walkConcurrent dir r boxes limit dag gathered waitsOn releases contained apply =
                         -- released its own by the time `waitStability`
                         -- returns, so this can never wait on a slot held by
                         -- something in turn waiting on this node.
-                        escaped <- trySync (withConcurrencyLimit limit (apply say status act instructions))
+                        -- the names go around the slot, so a node waiting
+                        -- for a name has no slot, and one that has a slot
+                        -- waits for no name.
+                        let waits line = note status line >> NodeLog.say aref line
+                        escaped <-
+                            trySync $
+                                Exclusive.holding waits act.shorthand (Exclusive.exclusiveNames act.extension) $
+                                    withConcurrencyLimit limit (apply say status act instructions)
                         case escaped of
                             Right result -> pure result
                             Left e -> do

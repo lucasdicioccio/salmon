@@ -870,10 +870,12 @@ this shape.
 §"Bounding concurrency" decided in two parts and shipped the first
 (collections, milestone 5). The second — a bounding primitive for the case a
 collection cannot express, e.g. two batches fighting over the dpkg lock
-across *different* rewrites — was explicitly deferred and still is: **no
-per-resource primitive is added here**, deliberately. Two nodes contending
-for one specific thing is still an edge or a collection's job, and nothing
-in this item changes that.
+across *different* rewrites — was explicitly deferred by this item: no
+per-resource primitive was added with the limit, deliberately. It came later
+(2026-12-31, `Salmon.Op.Exclusive`): a name that two nodes declare, held only
+around the apply and never around `waitStability`. The rule below is the one it
+follows, and it goes outside the slot: names first, then a slot. Its shape is in
+the design's §"The shape of the primitive".
 
 What landed is the smaller, orthogonal thing this section used to only note:
 a single global knob capping how many nodes are inside their own
@@ -1085,7 +1087,7 @@ independent small items, not coverage or visibility.
    rewrite-introduced node directly). ~~**R6**~~ is done — a global, optional
    `ConcurrencyLimit` bounds a convergence pass's width, reachable as `run
    serve --max-concurrency N`; the per-resource primitive it was explicitly
-   *not* about is still nothing more than an edge or a collection.
+   *not* about is `Salmon.Op.Exclusive`, done later.
    ~~**R8**~~ is done — the rename cost nothing to do ahead of a caller
    needing both, once checked.
 8. **I2** and **I4** whenever there is an opinion to apply. Neither is
