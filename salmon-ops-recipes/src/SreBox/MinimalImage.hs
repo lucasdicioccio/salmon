@@ -117,6 +117,10 @@ module SreBox.MinimalImage (
     supervisorConf,
     salmonConf,
     runnerPath,
+
+    -- * Digests, as hexadecimal
+    sha256Text,
+    sha256File,
 ) where
 
 import Control.Exception (IOException, throwIO, try)

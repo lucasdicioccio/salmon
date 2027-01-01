@@ -28,7 +28,7 @@ Dependency direction is strictly `salmon-core` ← `salmon-ops` ← `salmon-ops-
   capability/DNS probes), `salmon-fleet` (status fold, `keygen`, `sign`), `salmon-tui` (brick
   client of `serve --http`), `salmon-docs-sync`, `salmon-gcp-toy`, `salmon-cloudrun` (a Cloud Run turnup from one JSON file),
   `salmon-openbao` (an OpenBao store whose holders alone can open it), `salmon-llm` (a llama.cpp chat server with a key),
-  `salmon-minimal-image` (a machine image for one stateless job), `salmon-machine` (its supervisor when salmon runs it), `salmon-publish` (a laptop's experiments behind one shared sign-in),
+  `salmon-minimal-image` (a machine image for one stateless job), `salmon-machine` (its supervisor when salmon runs it), `salmon-database-machine` (a Debian without systemd: network, ssh, Postgres), `salmon-publish` (a laptop's experiments behind one shared sign-in),
   `salmon-control-plane` (a Postgres pair or a Patroni cluster, bouncers, app instances, nginx LBs and DNS from one JSON file),
   `salmon-toy-qemu-pg-ha`, `salmon-toy-clickhouse` (Keeper, a replicated cluster, migrations, backups and a
   restore drill, under rootless podman), `salmon-mail-sending` (programs send mail through a provider), `salmon-mail-server` (a mail server for sending, with accounts), `salmon-microdns-zone` (one delegated DNS zone
@@ -273,6 +273,7 @@ Details for each are in `resources/module-notes.md` under the same names.
 | agents-exe as a service behind the shared sign-in, its sessions in containers, `salmon-sites config agents` | `SreBox.AgentsExe`, `SreBox.AgentsExe.Sessions`, `Nginx.Edge` (`edge_sockets`), `SreBox.PublicSites` (`AgentsHere`) | `resources/salmon-apps.md` |
 | Tunnel join kit (Rust, user-space WireGuard) | `rs/salmon-tunnel-kit/`, `rs/fixtures/join.json` | `specs/self-hosted-tunnel.md` |
 | PID 1 (Rust): stage 0, reaper, signals, getty, reboot, `/etc/salmon-init.conf`, cmdline overrides, slot backoff; its image assembly; the node over it and the role supervisor (PID 2) | `rs/salmon-init/`, `Nodes/{InitImage,SalmonInit}.hs`, `Builtin/RoleSupervisor.hs`, `Test.{InitBootVmSpec,InitReattachVmSpec,FollowSwitchVmSpec}` (run) | `specs/salmon-as-init.md` |
+| A Debian machine on `salmon-init`: network, sshd, Postgres; its disk | `SreBox.DatabaseMachine`, `Test.DatabaseMachineVmSpec` | `resources/database-machine.md` |
 
 Vocabulary: **builtins** (near-atomic nodes), **recipes/apps** (combinations), **configs**
 (evaluated on the commanding machine), **setup** (evaluated on the target), **prefs** (conventions).

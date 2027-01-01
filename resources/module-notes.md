@@ -1040,7 +1040,7 @@ gives a `static-pie` ELF of about 600 KB. `Nodes/InitImage.hs` (its own section 
   is dropped by the kernel. A second shutdown signal does not change the command already chosen.
 - **Shutdown** is `kill(-1, SIGTERM)` + `SIGCONT`, up to 5 s (`TERM_GRACE`) for `ECHILD`,
   `kill(-1, SIGKILL)` (repeated each turn), up to 2 s (`KILL_GRACE`), then `sync` and `reboot(2)`.
-  There is no unmount (still none after milestone 6's ordered shutdown, which puts a stand-down of the
+  There is no unmount (still none: see the end of `specs/salmon-as-init.md` for what that means; and none after milestone 6's ordered shutdown, which puts a stand-down of the
   supervisor in front of this: see "Ordered shutdown" below). If `reboot(2)` fails PID 1 says so with
   `!!!` and stays `Parked`: still reaping, never respawning, never exiting.
 - **The console's backoff** (`backoff.rs`) is the spec's PID-1 backoff with the spec's
@@ -1634,6 +1634,53 @@ Design and threats: `specs/minimal-image.md`, "A machine that runs what a declar
 - Salmon that dies while programs run, and takes them over: with a stand-in for PID 1 only (Layer 0).
 - A folder with its libraries was `sleep` with its loader and libc, nothing larger.
 - The runner's rules under many programs: two at a time.
+
+## `SreBox.DatabaseMachine`: a Debian without systemd, with network, ssh and Postgres (feature `7a11babe`)
+
+Guide: `resources/database-machine.md`. Binary: `salmon-database-machine`; seeds `image` (on the builder, root) and `machine` (the boot document's).
+
+**Load-bearing**
+
+- **`password_encryption = scram-sha-256`**: `Postgres.createCluster` passes `--auth-host=md5`, and `initdb` then sets `md5` for the cluster. With
+  `scram-sha-256` in `pg_hba.conf` the right password is refused. **Was a defect first**: salmon said all was well, as its check reads either kind.
+- **Postgres is stopped with SIGINT.** The converted unit's SIGTERM waits for every client; one idle client would hold the machine until the deadline.
+- **Nodes on Postgres stand on a `waitUntil` that asks once** (deadline 0). In the first pass of `serve` a managed node is skipped, so the wait
+  fails there and the nodes above it are `blocked`; tending starts them as soon as Postgres is up. That line on the console is not a fault.
+- **`kept`** (a `sync`) stands between what a first start makes and the services that use it; **`notEmpty`** removes an empty file, because the makers only
+  ask whether it is there. Together: a power cut after the first start changes neither host key nor password.
+- **The services do not stand on the network.** They listen on every address; a deleted address must not stop Postgres.
+- **The cluster is `machine`, not the package's `main`**, which was made in the builder's locale and has its identifier in every copy of the tree.
+  `createCluster` reads the version off `main`, so that one must stay listed. `chooseVersion` prefers the version that has `machine`.
+- **The configuration is a file of ours that includes the cluster's own**: nothing is written below `/etc/postgresql` before `pg_createcluster`, which refuses a
+  directory that is there. What the files say is in the service's notes as a digest, so that a change restarts it.
+- **`disk` never writes a disk that is there**; `.made-from` is written before the disk gets its name. `down` leaves it.
+- **The programs must be static** (`InitImage.fileIsStatic`, at `config`). `LC_ALL` and `PATH` are set by `main'`, for PID 1 gives neither.
+- `/dev/shm` is not mounted by `salmon-init`: `initdb` chose another kind of shared memory by itself.
+
+**Run (2027-01-01, in throwaway virtual machines of `scripts/remote-build.sh --vm --qemu-tests --init-tests role`, qemu with nested KVM):**
+
+- Layer 0: `Test.DatabaseMachineSpec` (19 cases, 8 of them QuickCheck). 14 protections taken out one at a time (among them: the private key's refusal, the
+  type inside a key, the static check, `hostssl`, the kind of password, the disk that is not written again): each was missed, thirteen by one
+  case alone, the reserved names by two.
+- Layer 3: `Test.DatabaseMachineVmSpec` (13 cases, about 4 minutes; with the programs and the disk made before, about 25). One machine, its
+  disk kept from case to case. Login 10 to 12 s after the power-on, the database within a second of it. An address that was deleted came back in
+  about 6 s, a killed Postgres in 1 s. In a shutdown, a halt and two kinds of cut the client's acknowledged rows were all there, without a gap.
+- **Past the deadline Postgres still closes its cluster**: PID 1's `SIGTERM` goes to every process, so also to the one that serves the client, and
+  Postgres has nobody to wait for. The test froze the supervisor and had a process that ignores `SIGTERM`.
+- Protections taken out in the machine. With SIGTERM for Postgres in place of SIGINT, its restart off, and PID 1's `sync` out: 5 of the 13 failed, each for its own (killed: does
+  not come back; reboot, ctrl-alt-del, halt: the cluster had to be repaired, after 20 s more; power-off: a file written just before was empty).
+  Passwords allowed in sshd: "nobody else logs in". `host` for `hostssl`: "nobody else gets into the database". `fsync = off`: after one power cut Postgres did not
+  start any more, and the 7 cases from there on failed. Without `kept`: the login did not come back after
+  the reset that follows the first start, though sshd ran (ssh refuses a changed host key; the key itself was not looked at).
+- **`AllowUsers` taken out was noticed by Layer 0 alone**: the other accounts are locked, which keeps them out as well.
+
+**Not run, or shown by less:**
+
+- Days of uptime; a real computer; another hypervisor; arm64; a run without KVM; a tree of another release than Debian 13.
+- A first start cut off while the cluster is made (`pg_createcluster` is not atomic: make a new disk). The reset of the test comes once Postgres was started.
+- A hard reset is qemu's `system_reset`: what the guest had written stays in the host's memory. A disk that lies about its cache is not shown.
+- An upgrade of Postgres, or any `apt` in the machine. A full disk. The logs of a service in `/run/salmon-init/log`, which grow without end (sshd's here).
+- A changed declaration on a machine that runs: nothing brings one to it.
 
 ## `Nodes/InitImage.hs`: salmon-init image assembly, and its boot test (feature `c174f970`)
 

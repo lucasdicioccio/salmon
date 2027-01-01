@@ -2,7 +2,7 @@
 # In a throwaway machine, after the build: what the tests that boot salmon-init need and its image
 # does not have. Called by remote-build-inside.sh, for remote-build.sh --init-tests.
 #
-#   init-tests.sh boot|all|machine PROGRAMS ENV CABAL_OPTION...     from the root of the source
+#   init-tests.sh boot|all|machine|role PROGRAMS ENV CABAL_OPTION...     from the root of the source
 #
 # PROGRAMS has the built programs; the tests' variables are written to ENV, for the shell.
 #
@@ -11,6 +11,8 @@
 #       Test.FollowSwitchVmSpec: salmon compiled once more (longer).
 # machine: only a static salmon-machine, for Test.SmallMachineVmSpec, Test.GeneralMachineVmSpec and
 #       Test.InitCppVmSpec.
+# role: a static salmon-init and salmon-database-machine, the disk they are on by the commands of
+#       resources/database-machine.md, and a psql, for Test.DatabaseMachineVmSpec.
 # Uses sudo: not for a machine that is kept.
 set -uo pipefail
 WHAT=$1 PROGRAMS=$2 ENV=$3
@@ -59,19 +61,36 @@ fixtures() {
 }
 
 # as the guide says it (resources/minimal-image.md)
-machine() {
+static() {
   local out=${ENV%/*}/static
   local cabal=("${CABAL[@]}" "--builddir=$out" --enable-executable-static)
-  cabal build "${cabal[@]}" salmon-machine &&
-    strip -o "$HOME/salmon-machine" "$(cabal list-bin "${cabal[@]}" salmon-machine | tail -n 1)" || return
+  cabal build "${cabal[@]}" "$1" &&
+    strip -o "$HOME/$1" "$(cabal list-bin "${cabal[@]}" "$1" | tail -n 1)" || return
   # the images need the room
   rm -rf "$out"
-  echo "export SALMON_MACHINE_STATIC=$HOME/salmon-machine" >>"$ENV"
-  ls -l "$HOME/salmon-machine" && df -h / | tail -n 1
+  ls -l "$HOME/$1" && df -h / | tail -n 1
 }
 
-if [ "$WHAT" = machine ]; then
-  machine
+machine() {
+  static salmon-machine && echo "export SALMON_MACHINE_STATIC=$HOME/salmon-machine" >>"$ENV"
+}
+
+# The disk is made by the guide's own block of commands, the one with `config image`.
+role() {
+  local commands
+  commands=$(awk '/^```/ { if (inside && block ~ /config image/) printf "%s", block; inside = /^```sh/; block = ""; next } inside { block = block $0 "\n" }' resources/database-machine.md)
+  [ -n "$commands" ] || { echo "no commands in the guide that make a disk" >&2; return 1; }
+  salmon_init && static salmon-database-machine &&
+    sudo apt-get install -q -y postgresql-client debootstrap &&
+    { [ -e "$HOME/.ssh/id_ed25519" ] || ssh-keygen -q -t ed25519 -N '' -f "$HOME/.ssh/id_ed25519"; } &&
+    d=$HOME/salmon-database-machine i=$PWD/$BIN/salmon-init bash -euxo pipefail -c "$commands" || return
+  sudo rm -rf "$HOME/database/tree"
+  printf 'export SALMON_DATABASE_MACHINE=%q SALMON_DATABASE_MACHINE_KEY=%q\n' "$HOME/database" "$HOME/.ssh/id_ed25519" >>"$ENV"
+  ls -ls "$HOME/database" && df -h / | tail -n 1
+}
+
+if [ "$WHAT" = machine ] || [ "$WHAT" = role ]; then
+  "$WHAT"
   exit
 fi
 salmon_init && tree || exit

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+* `salmon-database-machine` (new): the disk of a Debian machine without systemd, with ssh and Postgres, and the program that runs it
+  under `salmon-init` (`SreBox.DatabaseMachine`).
 * `salmon-minimal-image config plain` (new): an image of `salmon-init`, a configuration for it and programs, and nothing else.
   `salmon-machine config program --file` also takes an image's whole declaration, not only its `decl_spec`.
 * `salmon-mail-server config stack --file FILE` (new): the mail server, a database and a program that uses both (`SreBox.MailStack`).

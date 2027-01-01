@@ -60,6 +60,8 @@ module Salmon.Builtin.Nodes.InitImage (
     placementRef,
     placementNotes,
     showMode,
+    elfIsStatic,
+    fileIsStatic,
 
     -- * Effects (what the nodes run)
     checkPlacement,
@@ -75,9 +77,11 @@ import Data.List (isPrefixOf)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
+import Data.Word (Word16, Word32, Word64)
 import Numeric (showOct)
 import System.Directory (canonicalizePath, doesDirectoryExist, removeFile, renameFile)
 import System.FilePath (addTrailingPathSeparator, takeDirectory, takeFileName, (</>))
+import System.IO (IOMode (ReadMode), withBinaryFile)
 import qualified System.Posix.Files as Posix
 import System.Posix.Types (FileMode)
 
@@ -320,3 +324,40 @@ removePlacement r root p = do
                                 unless (there /= bytes) $ do
                                     removeFile host
                                     runReporter r (Removed host)
+
+-------------------------------------------------------------------------------
+-- Static or not
+
+{- | Whether a 64-bit little-endian ELF has no @PT_INTERP@ program header
+(nothing for a dynamic loader to do). 'Nothing' for anything else, or a
+header cut short.
+-}
+elfIsStatic :: ByteString.ByteString -> Maybe Bool
+elfIsStatic bs
+    | ByteString.take 4 bs /= "\DELELF" = Nothing
+    | ByteString.indexMaybe bs 4 /= Just 2 || ByteString.indexMaybe bs 5 /= Just 1 = Nothing
+    | otherwise = do
+        phoff <- fromIntegral <$> le64 0x20
+        phentsize <- fromIntegral <$> le16 0x36
+        phnum <- fromIntegral <$> le16 0x38
+        if phentsize < 4 || phnum <= 0
+            then Nothing
+            else do
+                types <- mapM (\i -> le32 (phoff + i * phentsize)) [0 .. phnum - 1]
+                pure (3 `notElem` types)
+  where
+    byteAt :: Int -> Maybe Integer
+    byteAt i = fromIntegral <$> ByteString.indexMaybe bs i
+    leN :: Int -> Int -> Maybe Integer
+    leN n off
+        | off < 0 = Nothing
+        | otherwise = sum . zipWith (\k b -> b * 256 ^ k) [0 :: Int ..] <$> mapM byteAt [off .. off + n - 1]
+    le16 off = (fromIntegral :: Integer -> Word16) <$> leN 2 off
+    le32 off = (fromIntegral :: Integer -> Word32) <$> leN 4 off
+    le64 off = (fromIntegral :: Integer -> Word64) <$> leN 8 off
+
+-- | 'Nothing' when it cannot be read; else 'elfIsStatic' of its first 64 KiB.
+fileIsStatic :: FilePath -> IO (Maybe Bool)
+fileIsStatic path = do
+    r <- tryIO (withBinaryFile path ReadMode (`ByteString.hGet` 65536))
+    pure (either (const Nothing) elfIsStatic r)

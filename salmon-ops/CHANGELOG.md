@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+* `Nodes.InitImage.elfIsStatic`, `fileIsStatic` (moved here from the tests): whether a program needs a dynamic loader, which a machine
+  under `salmon-init` may not have.
+* Two texts that were out of date: the card of a systemd service (`daemon-reload` and `enable` are done only when needed), and the help of
+  `--follow-timeout` (it ends when the answer begins; the whole answer has two minutes and 16 MiB).
 * **`Salmon.Op.Exclusive` (new): two nodes that need one thing to themselves say so by name**, `dynamics = [exclusive ["dpkg"]]`, and
   never act at the same time, in a pass of `run serve` (up and down) and while tended. Nodes that share no name still run side by side. A
   waiting node takes no place of `--max-concurrency`, and says once what it waits for and who has it. Nothing changes for a node that
