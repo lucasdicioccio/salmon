@@ -578,7 +578,7 @@ flags (seconds unless said otherwise):
 | `--follow-cache` | none | a directory to keep each label's last applied document in, replayed at startup if the registry cannot be reached (below) |
 | `--follow-refuse-older` | off | refuse a document whose `published` is older than the one already applied for its label (below) |
 | `--follow-switch` | none | a directory for the binaries documents name: with it, a signed document may replace this very binary (below) |
-| `--follow-timeout` | 30 | the longest one HTTP fetch may take (the `http(s)://`, `dns:` and bucket registries) |
+| `--follow-timeout` | 30 | the longest an HTTP server may take to begin its answer (the `http(s)://`, `dns:` and bucket registries); the whole answer has two minutes, whatever this says, and 16 MiB |
 | `--follow-workdir` | see below | where a `git+` registry is checked out |
 | `--follow-bucket-endpoint` | none | an S3-compatible endpoint for an `s3://` registry, path-style |
 
@@ -778,7 +778,7 @@ that keeps an unchanged round from reading anything:
 |---|---|---|---|
 | `/srv/reg` | `/srv/reg/<label>.json` | mtime and size match | the directory missing is a failed round, not "no document" |
 | `git+URL[#BRANCH[:SUBDIR]]` | `SUBDIR/<label>.json` at `origin/BRANCH` (the remote's default branch without `BRANCH`) | the branch points at the same commit | cloned once into `--follow-workdir` (default `checkout` under `--follow-cache`, else a temp directory named by the repository), then `git fetch` + `git reset --hard` every round; the subdirectory comes *after* the branch because URLs have colons of their own (`git+ssh://h:22/r#main:hosts`, `git+https://h/r#:hosts`); credential prompts are off, so a private repository fails rather than hangs |
-| `http://…` / `https://…` | `<base>/<label>.json`, or the URL with `{label}` replaced (`https://h/seed/latest/{label}`) | `304` to `If-None-Match` (`ETag`) or `If-Modified-Since` (`Last-Modified`) | `404` is "no document"; `5xx`, `403`, a refused connection or `--follow-timeout` running out is a failed round |
+| `http://…` / `https://…` | `<base>/<label>.json`, or the URL with `{label}` replaced (`https://h/seed/latest/{label}`) | `304` to `If-None-Match` (`ETag`) or `If-Modified-Since` (`Last-Modified`) | `404` is "no document"; `5xx`, `403`, a refused connection, `--follow-timeout` running out, a body not whole after two minutes or over 16 MiB is a failed round |
 | `dns:ZONE` | a `TXT` record at `<label>.ZONE` reading `v=salmon1 url=<https url> sha256=<hex>`, then that URL | the record's `sha256` is the one last seen — one lookup, no HTTP at all | a body that does not hash to what the record announces is refused with that reason (a failed round, never applied); no record is "no document"; the lookup is `dig +short`, so `dig` must be installed |
 | `s3://BUCKET/PREFIX` / `gs://BUCKET/PREFIX` | `https://BUCKET.s3.amazonaws.com/PREFIX/<label>.json`, `https://storage.googleapis.com/BUCKET/PREFIX/<label>.json`, or `ENDPOINT/BUCKET/PREFIX/<label>.json` under `--follow-bucket-endpoint` | as HTTP | the HTTP backend under a template: **public or presigned objects only** — no SDK, no credentials, and a private bucket's `403` is a failed round that says so |
 

@@ -14,6 +14,11 @@
   `journal`, `journal-replayed`, `journal-failed`, `journal-reconciled`. Refused with `--follow-switch`. For who builds on the library:
   `StartupOptions` has a third field, `startupJournal`; `Serve.Line` has `Settle`, `Serve.Report` and `Serve.ServeCommand` have new
   constructors.
+* `--follow` over HTTP (`http(s)://`, `dns:` and bucket registries) reads at most 16 MiB and for at most two minutes; more is a failed
+  round. `--follow-timeout` is now the time until the answer begins.
+* `StatusSink.sinkMachine`, `StatusSink.MachineStatus`, `Fleet.renderPrograms` (new): a status document can say what a small machine
+  runs. For who builds on the library: `StatusSink.Document` has a new field, `docMachine`, and `ServeHooks` has `hookVerifier` and
+  `hookMachine`.
 * **`WireGuard.server` has a `check`: `run up` no longer applies it again when the interface has the declared port and the key of the
   declared file**, for every existing declaration (it ran `wg set` at each pass). An interface re-created without its key, a changed
   port and a changed key file are noticed, and under `run serve` repaired; before, such an interface stayed without a key until the

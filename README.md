@@ -170,7 +170,8 @@ To let people or pages watch without commanding, add `--http-read-only`: both
 HTTP listeners still serve the page, the reads and `/events`, but answer every
 `POST /command` with 403, so no HTTP request can change what the loop
 converges towards, its supervision, or end it (the page hides its buttons);
-stdin and `--listen` keep full control.
+stdin and `--listen` keep full control. With `--journal FILE`, what is declared
+survives a restart of the loop.
 See [`resources/serve-supervision.md`](resources/serve-supervision.md).
 
 ## The model, in one paragraph
@@ -200,6 +201,7 @@ one module per concern:
 | Module | Covers |
 |---|---|
 | `AppArmor`, `Bwrap`, `NetNamespace` | confining a service: AppArmor local overrides, bubblewrap, persistent network namespaces |
+| `Arm64Emulation` | running arm64 programs and containers on a machine of another architecture |
 | `Bash` | ad-hoc shell script ops |
 | `Binary` | the shared subprocess-running plumbing (`untrackedExec`, exit-code-checked exec) every other builtin is built on |
 | `Bootstrap`, `RemoteFile`, `SecretDelivery` | putting a verified salmon binary, a plain file or a secret on a remote machine |
@@ -213,6 +215,7 @@ one module per concern:
 | `Demo` | a toy graph (`collatz`) for trying the drivers on |
 | `Debian.Debootstrap`, `Debian.Package`, `Debian.OS`, `Debian.AptRepository`, `Debian.RootlessTree` | Debian package installs, third-party repositories, base-system setup, guest trees built without root |
 | `Deferred`, `Detached`, `Readiness` | a sub-graph built once a value is known, a process that outlives its `run up`, waiting for a service to answer |
+| `DirectMail`, `DnsAnswers`, `Postfix` | whether a machine can give mail to receivers itself, waiting until DNS answers with declared records, Postfix with settings that name their owner — see [`resources/mail-server.md`](resources/mail-server.md) |
 | `Filesystem` | directories, file contents, copy/move/replace-directory (the canonical small example — see `resources/howto-ops.md`) |
 | `Gcp.*` | Google Cloud: projects and billing (`ResourceManager`, `Billing`, `ServiceUsage`), `Iam`, `Storage`, `ArtifactRegistry`, `CloudRun`, `Compute`, `LoadBalancing`, `SecretManager`, `SshAccess`, `CloudDns`, `Logging`, `Uptime`, `Dashboard`, `Monitoring` (notification channels and Cloud Run alert policies), `ConsentScreen` — driven through `gcloud`; see `resources/gcp-toy-validation.md` |
 | `Git` | git repository operations |
@@ -220,6 +223,7 @@ one module per concern:
 | `LinuxBridge` | Linux bridge and tap devices, a real L2 network for qemu VMs to sit on |
 | `Monitoring` | a metrics agent per machine and the list of scrape targets |
 | `Netbird`, `PortMapping`, `Ufw` | a NetBird peer, a UPnP port mapping on the gateway, one ufw rule |
+| `NetInterface` | an interface with its addresses, default route and name resolution, over netlink, without `ip` |
 | `Netfilter` | `nft` firewall rules (with `check`-based idempotency, since `nft add rule` itself isn't idempotent) |
 | `Nginx`, `Nginx.Edge` | nginx site/config management; an edge proxy for many names |
 | `Npm` | npm package operations |
@@ -257,6 +261,7 @@ above, where this project's own conventions get enforced:
 |---|---|
 | `AgentsExe` | `agents-exe serve` as a hardened service, its conversations in containers |
 | `AppInstance`, `DnsFanout`, `TerraformState` | pieces of `salmon-control-plane`: an application behind one bouncer, one name over several load balancers, addresses read from Terraform outputs |
+| `Arm64Build` | a static arm64 build of this repository's binaries, compiled under emulation |
 | `BucketteNotifier` | a self-hosted buckette notifier |
 | `CabalBuilding` | building and publishing cabal-based binaries |
 | `DNSRegistration` | DNS record registration |
@@ -267,6 +272,8 @@ above, where this project's own conventions get enforced:
 | `MicroDNS`, `MicroDNSZone` | a minimal DNS server setup; one delegated public zone |
 | `DatabaseService` | small databases on one Postgres, each with one login that reaches nothing else, asked for by a less trusted program |
 | `LlmServer` | a llama.cpp server for chat and tool calls, held to declared memory, behind a key |
+| `MailSending`, `MailServer`, `MailStack` | programs send mail through a provider; a mail server of one's own for sending; a program with its database and its mail account |
+| `MinimalImage`, `SmallMachine` | machine images for one stateless job, without a distribution; the same with salmon as supervisor, and one that runs the programs a signed declaration names |
 | `OpenBao` | an OpenBao secret store and its clients' credentials |
 | `PgVectorDemo` | files embedded and searched in pgvector |
 | `PinnedEgress` | a service whose traffic can only leave through a WireGuard tunnel |
@@ -392,6 +399,19 @@ triggered by pushing a `vX.Y.Z` tag.
 - [`resources/scaleway.md`](resources/scaleway.md) — Scaleway Elastic Metal servers:
   declaring one, what keeps salmon from ordering twice, erasing or deleting, what it
   costs, what one real run showed, and what stays open.
+- [`resources/mail-sending.md`](resources/mail-sending.md),
+  [`mail-server.md`](resources/mail-server.md) and
+  [`mail-stack.md`](resources/mail-stack.md) — sending mail through a provider,
+  from a mail server of one's own, and a program with its database and mail account.
+- [`resources/minimal-image.md`](resources/minimal-image.md) and
+  [`init-cpp-service.md`](resources/init-cpp-service.md) — machine images that hold
+  one job and no distribution, and one that holds a C++ service.
+- [`resources/database-service.md`](resources/database-service.md) — small databases
+  that other programs ask for (not for real data yet).
+- [`resources/remote-build.md`](resources/remote-build.md) — building and testing this
+  repository on another machine, in containers or throwaway virtual machines.
+- [`resources/service-scale.md`](resources/service-scale.md) — what a thousand services
+  cost on one machine.
 - [`resources/salmon-apps.md`](resources/salmon-apps.md) — one entry per `salmon-apps`
   binary: what it is for, its seed, a minimal command line, and what of it has
   actually been run (and what is Layer 0 only).

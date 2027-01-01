@@ -1,6 +1,6 @@
 # WireGuard mesh, UPnP port mapping, NetBird peer
 
-Status: **implemented**; the mesh ran once between two qemu guests, the port mapping and the
+Status: **implemented**; the mesh has run between two qemu guests, the port mapping and the
 NetBird peer are Layer 0 only. This document describes what the code does today
 (`SreBox.WireGuardMesh` in `salmon-ops-recipes`, `Salmon.Builtin.Nodes.WireGuard`,
 `Salmon.Builtin.Nodes.PortMapping` and `Salmon.Builtin.Nodes.Netbird` in `salmon-ops`), written
@@ -284,7 +284,7 @@ enrols the machine with `netbird up --setup-key-file FILE [--management-url U] [
 | Piece | Run | Not run |
 |---|---|---|
 | `WireGuardMesh` generator | Layer 0, `Test.WireGuardMeshSpec`: full mesh, a peer without an endpoint, two endpoint-less peers, renumbering, a router, an exit node, policy rendering (single port, ranges, ICMP, any), every refusal, JSON round-trips | — |
-| `WireGuardMesh.hostOp` | Layer 0, `Test.WrapperOrderingSpec`: the folded graph of a three-peer host, every peer waiting for `wireguard-server`, no conflict; the key on a `shared-directory` node whose `down`, with the key node's, leaves a key and its directory in place (feature `4c2a80a0`). Layer 3, `Test.WireGuardMeshVmsSpec`, once on 2026-12-19 on rootless trees (see `resources/module-notes.md`): every step passed but the final `down`, which failed on the key's directory; that is what feature `4c2a80a0` changed, and the spec has not been re-run since | no Layer 2 test; the Layer 3 run above is the only time the recipe's commands ran on a host (it was written without qemu, which is why this cell used to say "never run"), outside its use as a hub by `salmon-tunnel` and `salmon-sites`; no binary unfolds a whole mesh |
+| `WireGuardMesh.hostOp` | Layer 0, `Test.WrapperOrderingSpec`: the folded graph of a three-peer host, every peer waiting for `wireguard-server`, no conflict; the key on a `shared-directory` node whose `down`, with the key node's, leaves a key and its directory in place (feature `4c2a80a0`). Layer 3, `Test.WireGuardMeshVmsSpec`, once on 2026-12-19 on rootless trees (see `resources/module-notes.md`): every step passed but the final `down`, which failed on the key's directory; that is what feature `4c2a80a0` changed. Again on 2026-12-30, the final `down` included: passed | no Layer 2 test; the Layer 3 runs are the only times the recipe's commands ran on a host, outside its use as a hub by `salmon-tunnel` and `salmon-sites`; no binary unfolds a whole mesh |
 | `hostDocument` | JSON round-trip of the `HostSpec` | never published, signed or followed |
 | `WG.peersExactly` | Layer 0, `Test.WireGuardSpec`: hand-written dumps (keep, remove, empty declared set, no peers), refusals on another port, another address and a missing interface line, no private key in any plan, `help`/`notes` of the built node | on its own against a real `wg` interface: it ran as part of the tunnel edge (Layer 2, `Test.TunnelLayer2Spec`); not wired into the mesh |
 | `PortMapping` | Layer 0, `Test.PortMappingSpec`; two real `upnpc` captures (no device answered; a device that is not an IGD) | the IGD listings are written from `upnpc.c`'s format and were never captured from a live router; no mapping was ever added or deleted on a gateway |

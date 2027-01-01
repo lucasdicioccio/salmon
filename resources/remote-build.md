@@ -181,7 +181,7 @@ scripts/remote-build.sh --vm --qemu-tests --init-tests all \
 ```
 
 ```sh
-# the image whose supervisor is salmon
+# the images: the one whose supervisor is salmon; also the general machine and the C++ service (-p '/C++ service/')
 scripts/remote-build.sh --vm --qemu-tests --init-tests machine -p '/small machine run by salmon/'
 ```
 
@@ -190,11 +190,11 @@ brings a GHC of its own, for which the machine's disk is too small.
 
 ### Still left out in a machine
 
-As in any ordinary run, for want of a variable: the 41 tests that start virtual machines (`--qemu-tests`), PeerDB, Patroni behind HAProxy, the notifier's
+As in any ordinary run, for want of a variable: the tests that start virtual machines (`--qemu-tests`; 41 on 2026-12-28, more since), PeerDB, Patroni behind HAProxy, the notifier's
 build, `pg_textsearch`'s download, the build without the `http-server` flag, the big graph, rsync over a shim, `salmon-init` under `--pretend`. For want of something the
 image does not have:
 
-- with `--qemu-tests`, 8 of its 41: the seven of `salmon-init` (without `--init-tests`) and the arm64 one (its root file system);
+- with `--qemu-tests`, 8 of the 41 there were on 2026-12-28: the seven of `salmon-init` (without `--init-tests`) and the arm64 one (its root file system);
 - `Debootstrap`: root (it is done by the image's making instead);
 - `Cabal, Git, Npm, Spago take an Invoker`, `RunAs.Env`, `RunAs.Cwd`: the image `localhost/salmon-guest-builder`;
 - `SelfUploadSpec` and `Bootstrap` over ssh: the image `localhost/salmon-self-upload-l2-ssh`;

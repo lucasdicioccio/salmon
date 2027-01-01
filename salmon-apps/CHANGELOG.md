@@ -10,6 +10,9 @@
   domain (`SreBox.MailSending`).
 * `salmon-microdns-zone config zone --records FILE` (new): TXT and CNAME records in the zone.
 * `salmon-llm` (new): a language model for chat and tool calls on a machine, usable by agents-exe (`SreBox.LlmServer`).
+* `salmon-minimal-image config general`, `store`, `publish` and `config machine --follow` (new): a machine that runs the programs a
+  signed declaration names, the disk it keeps them on, and the declaration itself. `salmon-fleet programs DIR` (new): what such
+  machines run.
 * `salmon-machine` (new): the supervisor of a small machine, or an interface of any Linux machine.
 * `salmon-minimal-image config image --supervisor FILE` (new): the image run by such a supervisor. `config machine --nameserver` (new).
 * `salmon-minimal-image` (new): the disk of a virtual machine that holds a kernel, `salmon-init`, a supervisor and one

@@ -14,11 +14,11 @@ The node's `ref` is `systemd-unit`, keyed by the unit name. Two declarations wit
 
 ## check
 
-Asks systemd whether the unit is active, enabled and loaded as written. Not as declared: `up` reloads, enables and restarts it. In transition, or no answer from `systemctl`: `Unknown`, and nothing restarts on that.
+Asks systemd whether the unit is active, enabled and loaded as written. Not as declared: `up` runs. In transition, or no answer from `systemctl`: `Unknown`, and nothing restarts on that.
 
 ## up
 
-`systemctl daemon-reload`, `enable`, then `restart`.
+`systemctl daemon-reload` if systemd does not hold the unit as it is written, `enable` if its link is not there, then `restart`.
 
 ## down
 
