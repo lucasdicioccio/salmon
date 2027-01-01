@@ -32,7 +32,7 @@ Dependency direction is strictly `salmon-core` ← `salmon-ops` ← `salmon-ops-
   `salmon-control-plane` (a Postgres pair or a Patroni cluster, bouncers, app instances, nginx LBs and DNS from one JSON file),
   `salmon-toy-qemu-pg-ha`, `salmon-toy-clickhouse` (Keeper, a replicated cluster, migrations, backups and a
   restore drill, under rootless podman), `salmon-mail-sending` (programs send mail through a provider), `salmon-mail-server` (a mail server for sending, with accounts), `salmon-microdns-zone` (one delegated DNS zone
-  on this machine's public address), `salmon-dev-host` (run up as root: the packages, capability grants and smoke rootfs the
+  on this machine's public address), `salmon-throwaway-vms` (a machine that gives out throwaway virtual machines), `salmon-dev-host` (run up as root: the packages, capability grants and smoke rootfs the
   test layers need on a dev host), `salmon-arm64-build` (a static arm64 binary of this repository, compiled under emulation),
   `salmon-init-locally` (a machine's first setup, here or over ssh, then its follower service), `salmon-pg-backup`,
   `salmon-database-worker` (opens and closes small databases that a less trusted program asks for),
@@ -60,7 +60,7 @@ cabal build all
 cabal build salmon-migrator
 cabal test salmon-ops-recipes
 scripts/remote-build.sh                    # the same two on another machine, some tests left out: resources/remote-build.md
-scripts/remote-build.sh --vm               # the same in a throwaway virtual machine there, podman, systemd and qemu tests included
+scripts/remote-build.sh --vm               # the same in a throwaway virtual machine there, podman and systemd tests included; qemu ones with --qemu-tests
 cabal build --project-file=cabal.perso.project salmon-ops-recipes-experimental   # local file, see below
 cabal test --project-file=cabal.acme.project salmon-ops-acme   # not in `cabal build all`; pebble cases need podman
 (cd rs && cargo test)                      # the protocol crate and the join kit; no windowing libraries needed
@@ -199,6 +199,7 @@ my-salmon config <seed-args...>     # seed -> JSON directive on stdout
 my-salmon run up|down|tree|dag      # JSON directive on stdin
 my-salmon run up --ask              # ask a person the open questions; without it they are listed, exit 75
 my-salmon run questions | answer NAME ...
+my-salmon query plan [--only P] [--exclude P] > FILE; my-salmon run up|down --plan FILE   # both with the same directive on stdin
 my-salmon run serve [--listen PATH] [--http PATH] [--http-tcp HOST:PORT --tls-cert F --tls-key F --token-file F]
                     [--acme-domain NAME --acme-directory URL --acme-state-dir DIR ...]   # instead of --tls-cert/--tls-key
                     [--follow REGISTRY --label L ... [--follow-key K.pub --follow-cache D --follow-switch D]] [--journal FILE] [--status-sink PATH|URL] [--json]
@@ -221,7 +222,7 @@ Details for each are in `resources/module-notes.md` under the same names.
 | Pull mode (registries, scheduler, cache, signatures, a document naming its binary) | `Actions/Follow.hs`, `Actions/Follow/` | `specs/pull-mode.md` |
 | Guarded risky operations (preconditions, park, hold siblings) | `Builtin/Guarded.hs`, `Op/Guard.hs` | `specs/pg-patroni.md` |
 | Asking a person (questions, answers, `--ask`); Google's consent screen | `Builtin/Question.hs`, `Actions/Ask.hs`, `Op/Question.hs`, `Nodes/Gcp/ConsentScreen.hs` | `specs/prompting-a-person.md` |
-| Query, selectors, rewrites, one systemd reload a pass | `Actions/Query.hs`, `Op/{Rewrite,Gather}.hs` | `specs/advance-querying.md` |
+| Query, selectors, rewrites, one systemd reload a pass | `Actions/{Query,PlanRun}.hs`, `Op/{Rewrite,Gather}.hs` | `specs/advance-querying.md` |
 | Graph fixture and scaling profiles | `Test.GraphFixture`, `salmon-ops-recipes/bench/GraphProfiles.hs` | `resources/graph-profiles.md` |
 | What 1000 services cost on one machine: apply times, memory, what breaks first | `experiments/service-scale/` | `resources/service-scale.md` |
 | Processes, output routing, node logs, daemons | `Builtin/Nodes/{Binary,Daemon,Detached}.hs`, `Builtin/NodeLog.hs` | `specs/salmon-as-init.md` |
@@ -267,10 +268,11 @@ Details for each are in `resources/module-notes.md` under the same names.
 | A small C++ service that boots, in three ways (example) | `examples/salmon-init-cpp/`, `MinimalImage.plainImage`, `Test.InitCpp{,Vm}Spec` | `resources/init-cpp-service.md` |
 | Minimal machine image for one stateless job | `SreBox.MinimalImage`, `rs/salmon-minimal/`, `Test.MinimalImage{,Vm}Spec` | `specs/minimal-image.md`, `resources/minimal-image.md` |
 | Network interface nodes over netlink (no `ip`), a small machine that salmon runs | `Nodes/NetInterface.hs`, `Builtin/Netlink.hs`, `SreBox.SmallMachine`, `Test.SmallMachine{,Vm,Network}Spec` | `specs/minimal-image.md` |
+| A small machine that runs the programs a signed declaration names | `SreBox.SmallMachine.*`, `Test.GeneralMachine{,Vm}Spec` | `resources/minimal-image.md` |
 | Rust clients of `serve --http` (experimental) | `rs/salmon-serve-client/`, `rs/salmon-gpui/`, `rs/fixtures/` | |
 | agents-exe as a service behind the shared sign-in, its sessions in containers, `salmon-sites config agents` | `SreBox.AgentsExe`, `SreBox.AgentsExe.Sessions`, `Nginx.Edge` (`edge_sockets`), `SreBox.PublicSites` (`AgentsHere`) | `resources/salmon-apps.md` |
 | Tunnel join kit (Rust, user-space WireGuard) | `rs/salmon-tunnel-kit/`, `rs/fixtures/join.json` | `specs/self-hosted-tunnel.md` |
-| PID 1 (Rust): stage 0, reaper, signals, getty, reboot, `/etc/salmon-init.conf`, cmdline overrides, slot backoff; its image assembly; the node over it and the role supervisor (PID 2) | `rs/salmon-init/`, `Nodes/{InitImage,SalmonInit}.hs`, `Builtin/RoleSupervisor.hs`, `Test.{InitReattachVmSpec,FollowSwitchVmSpec}` (run), `Test.InitBootVmSpec` (never run) | `specs/salmon-as-init.md` |
+| PID 1 (Rust): stage 0, reaper, signals, getty, reboot, `/etc/salmon-init.conf`, cmdline overrides, slot backoff; its image assembly; the node over it and the role supervisor (PID 2) | `rs/salmon-init/`, `Nodes/{InitImage,SalmonInit}.hs`, `Builtin/RoleSupervisor.hs`, `Test.{InitBootVmSpec,InitReattachVmSpec,FollowSwitchVmSpec}` (run) | `specs/salmon-as-init.md` |
 
 Vocabulary: **builtins** (near-atomic nodes), **recipes/apps** (combinations), **configs**
 (evaluated on the commanding machine), **setup** (evaluated on the target), **prefs** (conventions).

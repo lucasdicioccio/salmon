@@ -71,7 +71,7 @@ The proxied rows do not grow because nginx's configuration is one file, whatever
 
 - `run up` starts a container, waits for its port, then waits **3 seconds** more to see that it
   stays up: at 10 services, 3 of the 4.4 seconds each takes.
-- Each start is preceded by `systemctl daemon-reload`, which reads *every* unit of the machine and
+- Each start is preceded by `systemctl daemon-reload` (it was then; see "One reload a pass"), which reads *every* unit of the machine and
   runs podman's generator over every container file again. One takes 0.4 s with no container,
   1.3 s with 100, 2.9 to 5.4 s with 300 and **15 to 17 s with 1000**. systemd does one at a time,
   so more nodes at once do not help: that is why 300 take 651 s with 16 at once and not 100.

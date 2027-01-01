@@ -280,7 +280,7 @@ server still waits for the key, no conflict; on a real temp directory the key no
 `down` both succeed and the key stays). **Not run**: `serverVpn` against a host (never was).
 
 **The Layer 3 mesh test (`Test.WireGuardMeshVmsSpec`)** ran once, on 2026-12-19: every step passed but the final
-`down`, fixed since (feature `4c2a80a0`) and not run again. How it was written, before that run: two qemu guests
+`down`, fixed since (feature `4c2a80a0`); it ran again on 2026-12-30 and passed, `down` included ("`WG.server` checks its key and port"). How it was written, before that run: two qemu guests
 (`testVmAddr5`/`testVmAddr6`, new, so it shares no address with the Postgres specs) run
 `salmon-wireguard-mesh-fixture` (`salmon-ops-recipes/fixtures/`, on the suite's PATH via `build-tool-depends`) copied over
 ssh: `pubkey` makes the private key on the guest (`WG.privateKey`/`WG.publicKey`; only the public half comes back,
@@ -1588,7 +1588,7 @@ Design, what is refused and what is missing: `specs/minimal-image.md`, "A machin
 - The runner's lock against a second program at once, and its refusal of a machine disk with name servers when it runs alone, have no test.
 - No kernel older than 6.12, so not the one that drops the mark.
 - The interface that is missing at power-on and comes later was a dummy on Debian, not a card of the small machine.
-- IPv6 and DHCP do not exist here. Nothing follows a registry, and a document that names another program was not tried.
+- IPv6 and DHCP do not exist here. Nothing follows a registry, and a document that names another program was not tried (since: the next section).
 
 ## `SreBox.SmallMachine.{Programs,Store,Sealed,Keeper,Publish}`, `salmon-minimal-run program`: a machine that runs what a declaration names (feature `70968d14`)
 
@@ -6102,7 +6102,7 @@ monoidal no-op used so dependency-free ops still typecheck uniformly.
   rejoined as a replica, and the T3 pass changed nothing; 306 s for the case, boot included, 668 s for the
   three. Layer 2 T1/T3 (podman) rerun after these changes: passed, b led 27.3 s after the kill; the Layer 0
   verdict cases passed. No qemu, tap or unit was left. **Not run** at Layer 3: T2/T6 (`PatroniPartitionSpec`), T5
-  (`PatroniQuorumSpec`), T4; a second T1/T3 run.
+  (`PatroniQuorumSpec`), T4; a second T1/T3 run (since: all of these but T4 ran on 2026-12-28 and passed).
   **T5, etcd quorum lost, and the `failsafe_mode` default** (feature `4b5c5d65`),
   `Test/PatroniQuorumSpec.hs`. **The default was off, Patroni's own; it is now on for new clusters
   only** (below). `renderPatroni` still writes no
@@ -6121,9 +6121,9 @@ monoidal no-op used so dependency-free ops still typecheck uniformly.
   leader takes every write for 90s (51 writes in each run) and the replica takes none. Then the replica's Patroni is
   `SIGSTOP`ped (its Postgres keeps running): the leader stops taking writes (last at 8.8s in both runs), and nobody
   takes any after 60s. Quorum comes back and the cluster settles again. The run takes about 5 minutes.
-  **Layer 3, written, never run**: an etcd member on each guest (`/dev/shm`, transient
+  **Layer 3, written, never run** (since: run on three guests on 2026-12-28, passed): an etcd member on each guest (`/dev/shm`, transient
   `salmon-t5-etcd` unit), members on guests 1 and 3 as `patroni.service`. Quorum loss is stopping the
-  units on guests 2 and 3. It is skipped here by `requirePatroniVmPrereqs` (no rootfses).
+  units on guests 2 and 3. Without the rootfses `requirePatroniVmPrereqs` skips it.
   **Not run:** etcd over TLS, `restapi.authentication` (the leader's `POST /failsafe` to a member that
   requires auth), three or more Patroni members, a network partition instead of a stopped process, and
   HAProxy in front.
@@ -6165,7 +6165,7 @@ monoidal no-op used so dependency-free ops still typecheck uniformly.
   `clusterConfig [failsafeMode False]` run up (check `Success`) and the loss repeated: the leader's last
   write at 17.7s, none after 60s. One pass, 290s. Run with the case moved first in `heavy` locally
   (uncommitted), since a `-p` on it otherwise pulls in every heavy case before it.
-  **Layer 3**: `vmScenario` lays the fragment too and follows the same order; **not run**.
+  **Layer 3**: `vmScenario` lays the fragment too and follows the same order; **not run** (since: run on three guests on 2026-12-28, passed).
   **T2 and T6** (feature `cfe4e11c`), `Test/PatroniPartitionSpec.hs`: one scenario (`t6ThenT2ThenT6`)
   on T1's `Lab` plus a `Cut` (partition and heal a member, its Postgres over TCP, its server log). T1/T3's
   module now exports `Lab`, `observe`, the awaits, `sandboxMember` and `withVmLab` (the VM lab pulled out of
@@ -6202,7 +6202,7 @@ monoidal no-op used so dependency-free ops still typecheck uniformly.
   that long, though it accepts nothing. After the heal, the old leader rejoins as a replica (pg_rewind)
   with every row the new leader took. Round 2 runs rounds 1 and 2 through the same routed admin on the
   new leader: round 2's statements are on it only, round 1's names get no statement (their checks say
-  `Success`), and no member logged a read-only refusal. **Layer 3, written, never run**:
+  `Success`), and no member logged a read-only refusal. **Layer 3, written, never run** (since: run on three guests on 2026-12-28, passed):
   `withVmLab`, the cut being `PostgresVms.partitionFrom` (the other two guests' addresses, so the host's
   `10.99.0.1` stays open) and the log `journalctl -u patroni`. It skips loudly here (no `patroni-N`
   rootfs). **Not run**: HAProxy in front, a template with a real build, a failback, and a partition that
@@ -6265,7 +6265,7 @@ monoidal no-op used so dependency-free ops still typecheck uniformly.
   that file, so redeclaring the running members restarts their etcd; leaving their declaration alone makes
   their `checkMember` fail (`unexpected in the cluster: <newcomer's peer URL>`). The same holds for
   Patroni's `pat_etcd_hosts`. The owner accepted one restart per member per change, made rolling by
-  feature `3ab5b375` (see "`cp_etcd`"); a changed `pat_etcd_hosts` reaches Patroni only at its start. **Layer 3, written, never run**: the
+  feature `3ab5b375` (see "`cp_etcd`"); a changed `pat_etcd_hosts` reaches Patroni only at its start. **Layer 3, written, never run** (since: run on three guests on 2026-12-28, passed): the
   same scenario on the three-VM harness, guests 1-2 the running cluster (etcd seeded from two, Patroni on
   both) and guest 3 the newcomer (so a *third* member, not a fourth); certificates made on the host for the
   three addresses, etcd under `systemd-run` with its data in `/dev/shm`, the repository copied guest 1 ->
@@ -7625,7 +7625,8 @@ monoidal no-op used so dependency-free ops still typecheck uniformly.
   (`http(s)://...`, `{label}` placed or `/<label>.json` appended): the stamp is the `ETag`, else
   `Last-Modified`, sent back as `If-None-Match`/`If-Modified-Since` so an unchanged document is a
   `304` and no body crosses; `404` is `Absent`, anything else throws (a failed round). One manager
-  per registry, `--follow-timeout` on the whole response. `Registry/Dns.hs` (`dns:ZONE`): one
+  per registry, `--follow-timeout` until the headers are there; the whole response has two minutes, and a document
+  over 16 MiB (`maxDocument`) is a failed round. `Registry/Dns.hs` (`dns:ZONE`): one
   `TXT` at `<label>.ZONE` reading `v=salmon1 url=<https url> sha256=<hex>`; **the record's digest
   is the stamp**, so a round is one lookup and the URL is fetched only when the announced digest
   moved, and a body that does not hash to what the record announces throws `IndexMismatch` —
@@ -14851,7 +14852,7 @@ at the bridge followed by a fresh handshake); the **final `down` failed**, on th
 node throws `removeDirectory: ... Directory not empty`. This is the first time the spec ran end to end; whether
 `down` should delete the mesh's private key, or the key's directory should not be removed, was the owner's call.
 *Later (feature `4c2a80a0`, the owner's answer: keep the key):* the mesh's key directory is a `shared-directory`
-node and `down` keeps both; see "`WireGuardMesh` down keeps the private key". Not re-run in a VM.
+node and `down` keeps both; see "`WireGuardMesh` down keeps the private key". Not re-run in a VM (since: 2026-12-30, passed).
 Every other Layer 3 spec in the same run skipped loudly, naming a path under `SALMON_TEST_VMS_ROOT`.
 **Not run:** any other builder under `salmon-qemu-rootless-rootfs` (smoke, init, Patroni, the hand-made Postgres
 trees, whose recipes were `sudo` shell steps rather than one builder command; they have one now, see the next entry), any spec other than the WireGuard

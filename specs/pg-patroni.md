@@ -1,10 +1,9 @@
 # Postgres with automatic failover: salmon provisions, Patroni decides
 
 Status: implemented, all six phases of the phased plan, and turned up end to end
-on three qemu guests by `salmon-control-plane` (`cp_patroni`). The scenarios that
-have not run on virtual machines are T2, T4, T5, T6 and T7's join; they run in
-containers. The guide is `resources/patroni.md`, whose last section says what ran
-at which layer. Kept as the design record.
+on three qemu guests by `salmon-control-plane` (`cp_patroni`). Of the
+scenarios, only T4 has not run on virtual machines; it runs in containers. The
+guide is `resources/patroni.md`, whose last section says what ran at which layer. Kept as the design record.
 
 Companion: `pg-switchover.md` is the two-node, operator-driven design for
 test harnesses and low SLAs. This one is for when nobody should have to be
@@ -381,7 +380,7 @@ old leader refused writes 18-20s after the cut, and the new one accepted
 its first write 33-43s after the cut (two runs). The old leader's `/patroni` kept saying
 `primary` for about 70s: Patroni demotes `offline` (a fast shutdown) when the
 DCS is unreachable, and that shutdown waits on the walsender to the
-unreachable replica. The VM version is written and has not been run. HAProxy
+unreachable replica. The VM version has run since (2026-12-28). HAProxy
 is not in it.*
 
 *With HAProxy in front (`Test/PatroniHaproxyPartitionSpec.hs`, Layer 2,
@@ -394,8 +393,8 @@ left to client retries and bouncers; no check or ttl is tuned for it.*
 
 *T7 runs at Layer 2 (four machines' etcd and Patroni members in one podman
 container; the newcomer's etcd joins by `member add` and `existing`, one cluster
-id; its Patroni, reaching only its own etcd, is built by pgBackRest) and is
-written, not run, for the three VMs, where the newcomer is a third member
+id; its Patroni, reaching only its own etcd, is built by pgBackRest) and, since
+2026-12-28, on the three VMs, where the newcomer is a third member
 (`Test/PatroniJoinSpec.hs`).*
 
 T3 is the test the whole design rests on, and the reason "the primary never
@@ -412,7 +411,7 @@ appears in a directive" is a rule rather than a guideline.
 5. **Archive and PITR** (pgBackRest or WAL-G), and backups on one member; T7.
    *pgBackRest builtin and the Patroni wiring are in; T7 (etcd's join phase and
    the replica from the archive, together) runs at Layer 2 with four members in
-   one container (`Test/PatroniJoinSpec.hs`) and is written, not run, for the
+   one container (`Test/PatroniJoinSpec.hs`) and has run on the three
    VMs; see `resources/module-notes.md`.*
 6. **The opt-in preferred leader.**
 

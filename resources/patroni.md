@@ -669,12 +669,12 @@ The spec's scenarios, each a cause rather than a feature:
 | # | Scenario | Layer 2 (podman) | Layer 3 (three qemu VMs) |
 |---|---|---|---|
 | T1 | kill the leader's machine: a new leader, writes resume on it, the old one rejoins as a replica | run (`Test/PatroniFailoverSpec.hs`; about 28 s to a new leader) | **run once** (2026-12-19; 34.3 s) |
-| T2 | partition the leader: it demotes itself, never two members accepting writes | run twice (`Test/PatroniPartitionSpec.hs`); with HAProxy in front, opt-in (`Test/PatroniHaproxyPartitionSpec.hs`) | written, never run |
+| T2 | partition the leader: it demotes itself, never two members accepting writes | run twice (`Test/PatroniPartitionSpec.hs`); with HAProxy in front, opt-in (`Test/PatroniHaproxyPartitionSpec.hs`) | **run** (2026-12-28) |
 | T3 | after T1, `run up` again: nothing changes | run | **run once**, with T1 |
 | T4 | a restart-only parameter: replicas restart first, `pending_restart` clears | run (`Test/PatroniClusterConfigSpec.hs`) | not run |
-| T5 | lose etcd quorum, with `failsafe_mode` off and on | run (`Test/PatroniQuorumSpec.hs`) | written, never run |
-| T6 | databases, templates and clones through the routed endpoint, across a failover | run, with T2 | written, never run |
-| T7 | add a member: etcd's join phase, a replica from the archive | run (`Test/PatroniJoinSpec.hs`) | the archive half run (`Test/PatroniArchiveVmsSpec.hs`); with the join, written, never run |
+| T5 | lose etcd quorum, with `failsafe_mode` off and on | run (`Test/PatroniQuorumSpec.hs`) | **run** (2026-12-28) |
+| T6 | databases, templates and clones through the routed endpoint, across a failover | run, with T2 | **run** (2026-12-28) |
+| T7 | add a member: etcd's join phase, a replica from the archive | run (`Test/PatroniJoinSpec.hs`) | **run** (2026-12-28), the archive half alone too (`Test/PatroniArchiveVmsSpec.hs`) |
 
 Beside the table, `Test.PatroniControlPlaneVmsSpec` runs `salmon-control-plane`
 end to end on the three VMs: a switchover, a killed leader's guest, T3's
