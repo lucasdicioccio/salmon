@@ -507,6 +507,14 @@ pinned to 4 CPUs, empty store) gains little, dependencies being most of it: 1003
 1.8 GB; an earlier pair, its second half beside other sessions' builds, went the other way (1046 s without, 1296 s with).
 **Not run**: the release workflow itself (it runs only on a `v*` tag), `scripts/release-hackage.sh`, the test suites.
 
+**Other compilers: GHC 9.12.5 and 9.14.2 (feature `ad0c580a`, 2027-01-01, `specs/ghc-upgrade.md`).** 9.10.3 stays the compiler. The only changes were
+bounds: `base <4.23`, and the tests' `ghc-heap >=9.10.3 && <9.15` (it goes with the compiler, hence not `^>=`). **Run**, in a container without podman, systemd or qemu, each compiler with the same commit and the package
+index of that day: all packages with tests and benchmarks compile, the same tests pass and the same are left out. **Not run** with the new ones: Layer 2 and 3.
+The experimental package resolves only with `--allow-newer=kitchen-sink:base`, and with 9.14.2 also `tramaj-hs:base,feed:base,prodapi:http-api-data,prodapi-web:http-api-data`.
+With `semaphore: True`, GHC 9.12.5 and 9.14.2 speak version 2 of the protocol: cabal 3.16 gets `-Wsemaphore-open-failure` and each package's modules compile one after
+another; cabal 3.18 speaks only version 2, and leaves it out with 9.10.3. `experiments/ghc-runtime-faults/` shows the two runtime faults (lost wake-ups, #26324; the IO
+manager's lost lock, #21969): 9.12.5 cures only the first, 9.14.2 both.
+
 **Building the experimental package without the author's `cabal.perso.project`.** The file is
 never committed (`.gitignore` lists it, `cabal.perso.project.local` and `salmon-personal-apps/`).
 A file at the repository root with only

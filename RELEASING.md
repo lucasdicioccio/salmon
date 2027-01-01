@@ -94,7 +94,8 @@ Every external `build-depends` of the four released packages, in every component
 executables, test suites, benchmark), carries a PVP major-version bound: `^>=` the version
 `cabal build all` resolved on GHC 9.10.3 when the bound was last set, so the lower bound is
 what was built and the upper bound is that version's next major (`aeson ^>=2.3.2.0` is
-`>=2.3.2.0 && <2.4`). `base` keeps its explicit range. Internal dependencies are `--set-bounds`'s
+`>=2.3.2.0 && <2.4`). `base` keeps its explicit range, and so does the tests' `ghc-heap`, whose version is the
+compiler's: both go up to the newest GHC that was tried (9.14.2, `specs/ghc-upgrade.md`). Internal dependencies are `--set-bounds`'s
 business, above. `salmon-ops-recipes-experimental` is not released and has no bounds (but `acme-not-a-joke ^>=0.3`).
 
 When a dependency's next major is out: build with it (`--allow-newer=PKG`), and if that passes,
