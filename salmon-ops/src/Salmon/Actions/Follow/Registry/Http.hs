@@ -50,7 +50,8 @@ import Salmon.Actions.Follow (Digest (..), Fetch (..), Label, Registry (..), Sta
 -- | What every HTTP-backed registry shares.
 newtype Options = Options
     { optTimeout :: Int
-    -- ^ microseconds a whole response may take, connection included
+    -- ^ microseconds until an answer begins, connection included; the whole
+    -- of it has two minutes and 'maxDocument' bytes
     }
     deriving (Show, Eq)
 

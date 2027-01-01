@@ -25,9 +25,9 @@ and run on two labs:
   command on the same data directory. Freezing a Patroni is @SIGSTOP@ to it:
   its Postgres keeps running, its REST API stops answering.
 * __Layer 3__ ('vmTests'): the three-VM harness, an etcd member on each guest
-  and the Patroni members on guests 1 and 3 as @patroni.service@. Written,
-  never run here (no Patroni rootfses on this machine); skipped loudly by
-  'requirePatroniVmPrereqs'.
+  and the Patroni members on guests 1 and 3 as @patroni.service@. Run in
+  throwaway machines (@resources\/remote-build.md@) on 2026-12-28; skipped
+  loudly by 'requirePatroniVmPrereqs' where its trees are missing.
 
 What is judged is __writes__, tried through each member's own Postgres and
 timestamped from the moment quorum went ('WriteSample'), not what @\/patroni@

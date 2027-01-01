@@ -9,7 +9,8 @@
 # boot: a static salmon-init, and the Debian tree that Test.InitBootVmSpec boots (some minutes).
 # all:  also a static busybox and the static fixtures of Test.InitReattachVmSpec and
 #       Test.FollowSwitchVmSpec: salmon compiled once more (longer).
-# machine: only a static salmon-machine, for Test.SmallMachineVmSpec.
+# machine: only a static salmon-machine, for Test.SmallMachineVmSpec, Test.GeneralMachineVmSpec and
+#       Test.InitCppVmSpec.
 # Uses sudo: not for a machine that is kept.
 set -uo pipefail
 WHAT=$1 PROGRAMS=$2 ENV=$3

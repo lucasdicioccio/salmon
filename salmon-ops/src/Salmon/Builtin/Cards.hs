@@ -278,7 +278,7 @@ systemdServiceCard cfg =
                     , verdictNoCheck = "the node declares no check"
                     , verdictUnchecked = "no check result on this page yet"
                     }
-            , cardUp = "systemctl daemon-reload, enable, then restart"
+            , cardUp = "systemctl daemon-reload and enable, each only when needed, then restart"
             , cardDown = "systemctl disable --now; once the unit file is gone, a stop if active and its own enable link removed; the unit file is its own node"
             , cardLinks = []
             , cardDocs = Just "systemd-service"

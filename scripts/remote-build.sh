@@ -31,7 +31,8 @@ With --vm they run: a virtual machine has all three, and starts with a recent ma
   --init-tests WHAT   with --qemu-tests: first make there what the tests that boot salmon-init need.
                       boot: for Test.InitBootVmSpec; all: for Test.InitReattachVmSpec and
                       Test.FollowSwitchVmSpec too (long); machine: only for
-                      Test.SmallMachineVmSpec
+                      Test.SmallMachineVmSpec, Test.GeneralMachineVmSpec
+                      and Test.InitCppVmSpec
 
   --suite PACKAGE     test this package (repeatable; default: salmon-ops-recipes)
   --no-tests          build only
