@@ -626,7 +626,7 @@ all.
   effect it *holds* (its services) in reverse dependency order, the
   independent ones together, then exit. It does not run `down` on one-shot
   nodes: a reboot is not a decommission, and the files and databases are
-  what the next boot finds (an owner question). Still no unmount.
+  what the next boot finds (an owner question). Still no unmount (what that means is at the end of this file).
   *Built (feature `1c84a950`, opt-in):* a role compiled with
   `roleDownAtShutdown` makes the stand-down a full down: every seed retired,
   one down pass (dependants first, services let go as it reaches them)
@@ -819,3 +819,24 @@ for something whose failure mode is "the VM does not boot".
    *Built (feature `c05432a7`):* see "Shutdown ordering" above and
    `resources/module-notes.md`, "Ordered shutdown"; `Test.InitReattachVmSpec`'s
    `PolicyBoot` power-off checks the order on the console.
+7. **A real role**: a whole Debian tree without systemd, one static binary, and services that somebody would use.
+   *Built (feature `7a11babe`):* `SreBox.DatabaseMachine` (`salmon-database-machine`): the network, sshd for a key, and Postgres as
+   its own user, reached from outside. Both services are declared as systemd units and converted. The system is on an ext4 disk of its
+   own, not in a shared folder of the host. `Test.DatabaseMachineVmSpec` takes one such machine through a reboot, ctrl-alt-del, a power-off,
+   a halt, a shutdown past its deadline and a hard reset, each with a client writing, and counts the rows after it. Guide:
+   `resources/database-machine.md`; what was run and what was not: `resources/module-notes.md`.
+
+### What "synced, not unmounted" means for the data
+
+`salmon-init` ends with `sync` and `reboot(2)`. No file system is unmounted, and the root is not made read-only. Looked at in the machine of milestone 7
+(ext4, default options):
+
+- After a power-off the disk still says `needs_recovery`: its journal is open, and the kernel replays it at the next start, as after
+  a power cut. A `systemd` machine would leave a closed one.
+- Nothing that was written before the `sync` is lost, not even a file that its writer never synced. By then every other process was sent
+  `SIGKILL`, and given two seconds to be gone.
+- Postgres is not affected: it is asked to end before all this, closes its cluster, and has nothing to repair at the next start.
+- A tool that reads the disk without replaying the journal can see an older state.
+
+So the data does not need an unmount, and there is still none. Remounting the root read-only before `reboot(2)` would close the journal. It
+was not built, as no case needed it.

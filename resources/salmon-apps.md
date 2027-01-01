@@ -82,6 +82,7 @@ entry says so, and says against what.
 | `salmon-guest-fixtures` | the binaries the VM tests copy into guests, built in a container so that they load there | no | builds what those tests run |
 | `salmon-minimal-image` | a virtual machine's disk with a kernel, `salmon-init`, a supervisor and one stateless job, and the small disk with a machine's address and secrets | no | images built and booted in qemu, with a stand-in job (Layer 3, opt-in) |
 | `salmon-machine` | the supervisor of such a machine when salmon runs it: the network, then one program; or an interface of any Linux machine | no | booted in qemu, its network nodes also in a network namespace of a Debian (Layers 2 and 3, opt-in) |
+| `salmon-database-machine` | the disk of a Debian without systemd, and what runs in it under `salmon-init`: network, sshd with a key, Postgres | no | booted in qemu, restarted, stopped and cut off with a client writing (Layer 3, opt-in) |
 | `salmon-arm64-build` | a static arm64 build of one of this repository's binaries, compiled under emulation | no | two binaries built in a VM and run under emulation; no real arm64 machine |
 | `salmon-docs-sync` | rebuild, commit and push this website when its sources change | no | runs on this repository |
 
@@ -1436,6 +1437,19 @@ salmon-machine config network --interface eth1 --address 10.0.0.2/24 | sudo salm
 
 The guide is [`minimal-image.md`](minimal-image.md#a-machine-that-salmon-runs). Code:
 [`SmallMachine.hs`](../salmon-ops-recipes/src/SreBox/SmallMachine.hs).
+
+### salmon-database-machine
+
+A Debian machine without systemd: `salmon-init` starts this one static program, and it keeps the network, sshd and Postgres
+running. Its seed `image` makes the disk, as root; `machine` is what the disk's boot document says.
+
+```sh
+salmon-database-machine config image --out DIR --salmon-init FILE --authorized-key-file KEY.pub | sudo salmon-database-machine run up
+DIR/start.sh
+```
+
+The guide is [`database-machine.md`](database-machine.md). Code:
+[`DatabaseMachine.hs`](../salmon-ops-recipes/src/SreBox/DatabaseMachine.hs).
 
 ## Repository tooling
 

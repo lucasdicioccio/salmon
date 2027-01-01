@@ -185,7 +185,12 @@ scripts/remote-build.sh --vm --qemu-tests --init-tests all \
 scripts/remote-build.sh --vm --qemu-tests --init-tests machine -p '/small machine run by salmon/'
 ```
 
-The programs that `all` and `machine` add are linked statically against the machine's glibc, not musl as `salmon-guest-fixtures --static` does: that one
+```sh
+# a Debian with network, ssh and Postgres, its disk made by the commands of resources/database-machine.md
+scripts/remote-build.sh --vm --qemu-tests --init-tests role -p '/a machine with a database/'
+```
+
+The programs that `all`, `machine` and `role` add are linked statically against the machine's glibc, not musl as `salmon-guest-fixtures --static` does: that one
 brings a GHC of its own, for which the machine's disk is too small.
 
 ### Still left out in a machine

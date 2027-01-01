@@ -35,6 +35,8 @@ module Test.MinimalImageVmSpec (
     ask,
     job',
     up,
+    decode,
+    quietPorts,
     until',
     says,
     latest,

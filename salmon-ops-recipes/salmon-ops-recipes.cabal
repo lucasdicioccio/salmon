@@ -81,6 +81,7 @@ library
                    , SreBox.CertClock
                    , SreBox.PostgresVmRootfs
                    , SreBox.InitSupervisorFixture
+                   , SreBox.DatabaseMachine
                    , SreBox.MinimalImage
                    , SreBox.RoleSupervisorFixture
                    , SreBox.SmallMachine
@@ -438,6 +439,8 @@ test-suite salmon-ops-recipes-test
                     , Test.SmallMachineVmSpec
                     , Test.InitCppSpec
                     , Test.InitCppVmSpec
+                    , Test.DatabaseMachineSpec
+                    , Test.DatabaseMachineVmSpec
                     , Test.GeneralMachine
                     , Test.GeneralMachineSpec
                     , Test.GeneralMachineVmSpec

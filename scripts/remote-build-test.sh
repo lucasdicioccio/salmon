@@ -262,6 +262,7 @@ call --vm; expect "the qemu tests are not asked for" "" "$(cat "$STATE/got/vars"
 call --vm --qemu-tests; expect "and then said to the suite" SALMON_TEST_VMS=1 "$(cat "$STATE/got/vars")"
 call --vm --qemu-tests --init-tests boot; expect "what the tests of salmon-init need is asked for" "SALMON_TEST_VMS=1 SALMON_REMOTE_BUILD_INIT_TESTS=boot" "$(paste -sd' ' "$STATE/got/vars")"
 call --vm --qemu-tests --init-tests machine; expect "and what the small machine needs" "SALMON_TEST_VMS=1 SALMON_REMOTE_BUILD_INIT_TESTS=machine" "$(paste -sd' ' "$STATE/got/vars")"
+call --vm --qemu-tests --init-tests role; expect "and the machine with a database" "SALMON_TEST_VMS=1 SALMON_REMOTE_BUILD_INIT_TESTS=role" "$(paste -sd' ' "$STATE/got/vars")"
 call --vm --init-tests boot; expect "but not without the qemu tests" 64 $code
 call --vm --qemu-tests --init-tests x; expect "nor something else" 64 $code
 call --vm --cpus 2; expect "its size is not the caller's" 64 $code

@@ -164,6 +164,8 @@ import qualified Test.CronTaskPercentSpec as CronTaskPercentSpec
 import qualified Test.HardResetVmSpec as HardResetVmSpec
 import qualified Test.InitCppSpec as InitCppSpec
 import qualified Test.InitCppVmSpec as InitCppVmSpec
+import qualified Test.DatabaseMachineSpec as DatabaseMachineSpec
+import qualified Test.DatabaseMachineVmSpec as DatabaseMachineVmSpec
 import qualified Test.InitImageSpec as InitImageSpec
 import qualified Test.QemuResolveKernelSpec as QemuResolveKernelSpec
 import qualified Test.RootlessTreeSpec as RootlessTreeSpec
@@ -385,6 +387,7 @@ main = JWTSigningSpec.unlessSigningChild . AccountOrderingSpec.unlessAccountChil
                         , SmallMachineVmSpec.tests
                         , InitCppVmSpec.tests
                         , GeneralMachineVmSpec.tests
+                        , DatabaseMachineVmSpec.tests
                         ]
                 ]
               ]
@@ -541,6 +544,7 @@ main = JWTSigningSpec.unlessSigningChild . AccountOrderingSpec.unlessAccountChil
             , SmallMachineSpec.tests
             , InitCppSpec.tests
             , GeneralMachineSpec.tests
+            , DatabaseMachineSpec.tests
             , FollowSwitchVmSpec.tests
             , RoleSupervisorSpec.tests
             , OrderedShutdownSpec.tests
