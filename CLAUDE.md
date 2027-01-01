@@ -257,7 +257,7 @@ Details for each are in `resources/module-notes.md` under the same names.
 | ClickHouse server (quadlet, drop-ins), databases, users, grants | `Nodes/ClickHouse.hs` | |
 | Small projects (containers, apps behind a tunnel, sign-in fronts) and kitchen-sink sites behind one nginx, `salmon-sites` (experimental package; run on a public machine) | `SreBox.PublicSites`, `SreBox.TunnelledApp` in `salmon-ops-recipes-experimental` | |
 | Many experiments from a laptop behind one sign-in, `salmon-publish` | `SreBox.Experiments`, `Nginx.Edge` (`edge_gate`), `SsoFront` (`ssoShared`), `SreBox.PublicSites` (`experiments`) | `resources/salmon-apps.md` |
-| An agents-exe session shows its app with one tool call (a design, nothing built) | | `specs/tunnel-desk.md` |
+| An agents-exe session shows its app with two tool calls (a design, nothing built; tries in `experiments/tunnel-desk/`) | | `specs/tunnel-desk.md` |
 | Programs send mail through a provider (`salmon-mail-sending`): Postfix, SPF, DKIM, DMARC, asking DNS for them | `SreBox.MailSending`, `SreBox.MailSending.Dns`, `Nodes/{Postfix,DnsAnswers}.hs`, `Gcp.CloudDns.sharedRecordSet`, `Test.MailSending{,Lab}Spec` | `resources/mail-sending.md` |
 | A mail server for sending, with accounts (`salmon-mail-server`): Postfix, Dovecot for passwords, rspamd for senders and DKIM, limits, reverse name and port 25 | `SreBox.MailServer{,.Types,.Files,.Accounts}`, `Nodes/{DirectMail,Postfix}.hs`, `Test.MailServer{,Lab}Spec` | `resources/mail-server.md` |
 | A program with its database and its account on that mail server, from one file (`salmon-mail-server config stack`) | `SreBox.MailStack`, `Test.MailStack{,Lab}Spec` | `resources/mail-stack.md` |

@@ -1,0 +1,11 @@
+#!/bin/sh
+# The agent's only tool inside its container: a shell script on standard input.
+case "$1" in
+describe) cat <<'J'
+{"protocol": 2, "slug": "box", "description": "Runs a shell script in your container.",
+ "args": [{"name": "script", "description": "the script", "type": "string", "backing_type": "string", "arity": "single", "mode": "stdin"}],
+ "process": {"mode": "oneshot", "output": {"framing": "chunks"}}, "runtime": {"timeout": {"start": 60, "stop": 2}}}
+J
+;;
+run) sh 2>&1; echo "[exit $?]" ;;
+esac

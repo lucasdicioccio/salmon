@@ -1,19 +1,21 @@
-# A tunnel desk: an agents-exe session shows its app with one tool call
+# A tunnel desk: an agents-exe session shows its app with two tool calls
 
-Status: design, nothing built. The owner answered the questions at the end on 2026-12-30, all as recommended; cards 1 and 2
-are next.
+Status: design, nothing built. The owner answered the questions at the end on 2026-12-30, all as recommended. Card 1 is
+done: the four untried points were tried on 2027-01-01 ([section 10](#10-what-was-tried-2027-01-01)). Three work, one of them with
+a change; the fourth does not, and has a way around: **the address takes the agent a second call**. Card 2 is next.
 
 Asked for by the owner on 2026-12-30: let an agent that runs in an agents-exe container show the app it wrote, with as
 little ceremony as possible, and without a tunnel token that could leak from the container.
 
 Claims about salmon were read in the code at `9c0ae707`, about
 [agents-exe](https://github.com/lucasdicioccio/agents-exe) at `9a68f939`, about Podman in the manual and program of
-version 5.7. **Nothing was run for this document**; *untried* marks what the design depends on and nobody has seen
-work.
+version 5.7. *Tried* marks what was also seen to work, in throwaway containers on a build machine; section 10 says how.
+Nothing else was run.
 
 ## In short
 
-- The agent calls one tool, `show`, with a port. A person who is signed in opens the address it gives back.
+- The agent calls one tool, `show`, with a port, and asks for the address with a second call. A person who is signed in
+  opens it.
 - **The container gets no token, and none is needed.** The tool runs on the machine, outside the container, and
   agents-exe itself tells it which session called.
 - **The desk is a program, not a server.** `show` runs as long as the page is up. When it ends, the page is gone.
@@ -26,7 +28,9 @@ Somebody asks an agent for a page that draws sales figures. The agent, in its co
 
 1. writes the app and starts it in the background with its `bash` tool, on port 8000;
 2. calls `show` with `{"port": 8000, "name": "sales"}`;
-3. gets `https://sales-k7m2q9xw-box1.example.net`, open until 18:40, and says so in the conversation.
+3. gets a handle, `p-4f95227e`, and calls `processes` with `{"command": "tail", "process": "p-4f95227e"}`, a tool agents-exe
+   gives every agent that has a service;
+4. gets `https://sales-k7m2q9xw-box1.example.net`, open until 18:40, and says so in the conversation.
 
 The person clicks, passes the usual sign-in if they have not yet, and sees the app. They ask for changes, the agent
 edits the files, and the same address shows the result. At 18:40, or when the agent stops it, the page is gone. In the
@@ -55,7 +59,7 @@ address, `box1` is the machine, and the desk makes the middle part.
 | hub | TLS, sign-in; sends every name ending in `-box1` to that machine. Set up once, by root | exists (`SreBox.PublicSites`, `experiments`) |
 | tunnel's kit | carries requests to the gateway; case A only | exists (`rs/salmon-tunnel-kit`) |
 | gateway | leads a name to its page, or answers 404 or "not running" | exists (`SreBox.Experiments`) |
-| helper | passes bytes between a socket and the app's port, in a locked-down container | **new**; the gateway's nginx image can do it (*untried*) |
+| helper | passes bytes between a socket and the app's port, in a locked-down container | **new**; the gateway's nginx image does it (*tried*) |
 | `show` | checks, starts the helper, adds the name, waits, takes both away | **new** |
 | sweep | a timer, every minute: removes what a killed `show` left | **new** |
 
@@ -83,11 +87,11 @@ Several machines are several desks that do not know each other. Names end in the
 | Moment | What happens |
 |---|---|
 | **Request** | agents-exe starts `show`, with the session's id in its environment |
-| **Checks** | the port and the name are well formed, the limits of [section 6](#6-other-risks) are not reached, the session has a running container |
+| **Checks** | the port and the name are well formed, the limits of [section 6](#6-other-risks) are not reached, the session has a running container with a network of its own (not `"net": "host"`) |
 | **Start** | the helper joins the container's network. If nothing answers on the port within some seconds, the call fails and says so. Otherwise the gateway gets the name |
 | **Up** | `show` looks every few seconds: is the time over, is it still the same container? |
 | **App crashes** | the address says "not running". The agent starts the app again |
-| **Time over** | `show` removes the name, then the helper, and ends |
+| **Time over** | `show` removes the name, then the helper, and ends. The container is saved once its idle time is over too: within seconds when nobody has written for five minutes |
 | **Container stopped or saved** | agents-exe first ends the session's service processes, `show` among them, so it cleans up |
 | **Container restored** | agents-exe tells the model which processes were not kept. The agent starts the app and calls `show`: same address |
 | **Container replaced** (recovery) | `show` sees that its container is gone, and ends |
@@ -100,15 +104,24 @@ Three points decide this shape.
 
 **A page must keep its container alive.** Five minutes after an agent's last answer, agents-exe saves the container
 and removes it, with every process in it. The person would open a dead page. A live *service* process of the session
-prevents this, and agents-exe counts those that run outside the container too (`usesSandboxHere`; *untried*). So
+prevents this, and agents-exe counts those that run outside the container too (`usesSandboxHere`; *tried*), unless the
+agent's file says `idle.ignoreServices`. So
 `show` is a service. The price: a page occupies one of the containers that may run at once (`running`, 4 by default in
 the recipe).
 
 **The helper must not depend on the container.** Podman's usual way to share a network, `--network container:NAME`,
 ties the two: Podman refuses to remove a container that another depends on, and agents-exe removes with `podman rm
 -f`, without `--depend`. A leftover helper would then block that session. Joining by path (`--network ns:PATH`, the
-path from `podman inspect`) should make no such tie (*untried*, the first thing to try). If it does not work, a small
-program started in that network with `podman unshare nsenter` can do the same, less locked down.
+path from `podman inspect`, `.NetworkSettings.SandboxKey`) makes no such tie (*tried*): `podman rm -f` removes the
+container, and the helper stays behind with nothing but an empty loopback until `show`, the sweep or its time limit
+removes it. Three things follow for `show`:
+
+- **Not with the gateway's `--userns keep-id`.** Podman sets `net.ipv4.ping_group_range` in every network it joins by path, and
+  has no right to from another user namespace: the helper does not start. It runs as the image's uid 0 instead, without a
+  capability, which outside is the same account as the gateway's uid 101. nginx needs `user root;` for that.
+- **No path, no page.** The path is empty for a container on the machine's own network or one that is stopped. On the
+  machine's network, 127.0.0.1 would be the machine's: `show` refuses.
+- **The path is asked for each time.** A container that was stopped and started has another one.
 
 **The desk remembers nothing worth keeping.** Each page has a file that its `show` holds locked. The kernel drops the
 lock when the process ends, however it ends, and the sweep removes what nobody holds. No desk can be "down" when a
@@ -132,7 +145,7 @@ model chooses a tool's arguments, not that variable. A tool marked `"runs": "hos
 
 **Recommendation: the service tool.** The binding would be a good feature of agents-exe, but this does not need it.
 
-`show` asks agents-exe for the session's sandbox (`GET /v1/sessions/:id/sandbox`, so agents-exe has to run as a
+`show` asks agents-exe for the session's sandbox (`GET /v1/sessions/:id/sandbox`, *tried*, so agents-exe has to run as a
 server, with `--socket`). The answer has the container's real name, and the owner's session when a helper agent shares
 its caller's container. `show` then checks the label `agents-exe.session` on that container.
 
@@ -157,7 +170,7 @@ key. They also get the LLM keys, which are worth more.
 
 | | Nothing in the container (proposed) | A token in the container | A tunnel per session, prepared in the image (the owner's idea) |
 |---|---|---|---|
-| Tool calls | one | one | none: the page is there from the start |
+| Tool calls | two: `show`, then its address | one | none: the page is there from the start |
 | What a session can leak | nothing | a token that opens pages until it expires | a tunnel key, good for that one name until the hub forgets it |
 | In a snapshot | nothing | the token, if it is ever in a file | the key, if it is in a file |
 | On the hub, per session | nothing | nothing | a key and an address, made in advance |
@@ -202,7 +215,7 @@ most. The app stays within its container's memory and processor limits. Not limi
 takes of the gateway's 1024 connections.
 
 **What the helper can reach:** the session's network, as the session itself, and one directory with one socket. No
-capability, a read-only image, no secret. The app can answer it with any bytes, but cannot see its socket. On the
+capability, a read-only image, no secret (*tried*). The app can answer it with any bytes, but cannot see its socket. On the
 hub's machine the recipe's firewall rules keep sessions away from the machine and from private networks. On a laptop
 nothing does: **an app shown from there can reach the home network**, and could show it to whoever is signed in.
 
@@ -226,11 +239,16 @@ and the firewall rules on the account.
 program with power. Here the asker, agents-exe, already is the account with the power, and a followed folder can take
 a minute to answer.
 
-**agents-exe:** nothing is required. Two changes would help:
+**agents-exe:** nothing is required. One change would help:
 
 - *The address in the tool's answer.* A service's call answers with a process handle. The line with the address
-  follows as a message, which should reach the model at its next step (*untried*).
-- *A quiet end.* The end of a service is a message too, and may wake the model, which costs a call.
+  follows as a message, but only a model that goes on with another call gets it. One that answers right after `show`
+  has a handle and no address, and the server does not wake it: there, a message of a service starts no run
+  (`isWakingMail`), although agents-exe's guide says so. So **the description of `show` tells the agent to call `processes` with `tail`**,
+  which gave the address every time. A handle that came with the line that made the service ready would save that call
+  and the risk that a model forgets it.
+
+The end of a service is a message too. For the same reason it wakes nobody and costs no call.
 
 ## 8. The first slice, and the cut
 
@@ -245,6 +263,7 @@ with agents-exe's labels and a small web server in it, and a stand-in for agents
 - After `kill -9` of `show`, one sweep leaves no helper, no name and no file.
 - The same session gets the same address, another session another one.
 - From inside the container, no socket, key or file of the desk can be found.
+- A container on the machine's network is refused, and so is a port nobody listens on, with a sentence that says why.
 - A limit of a few seconds ends the page.
 
 The sign-in and the tunnel have tests of their own (`Test.ExperimentsEdgeSpec`, the kit's). Then once by hand, with a
@@ -253,12 +272,12 @@ saved after.
 
 | # | Card | Size | Needs |
 |---|---|---|---|
-| 1 | Try the *untried* points in throwaway containers: joining a network by path and removing the container meanwhile; nginx as the helper; a service on the machine that keeps a container alive; the address reaching the model | small | |
+| 1 | **Done**, section 10. Try the untried points in throwaway containers: joining a network by path and removing the container meanwhile; nginx as the helper; a service on the machine that keeps a container alive; the address reaching the model | small | |
 | 2 | The new source in `SreBox.Experiments`, the binary, the test above, a page in the guide | medium | 1 |
 | 3 | Case B on the hub: names to a socket, a machine without a tunnel | medium | 2 |
 | 4 | `SreBox.AgentsExe`: the tool, the limits and the timer, from `agents.json` | small | 3 |
 | 5 | The hub's log without queries for experiments; a limit of connections per page | small | |
-| 6 | `show` also starts the app, given a command: one call in all | small | 2 |
+| 6 | `show` also starts the app, given a command: one call less | small | 2 |
 
 ## 9. Decided by the owner (2026-12-30)
 
@@ -273,6 +292,63 @@ Each question got the recommended answer.
    memory allows.
 4. **Pages without a sign-in?** No, and no option for it. A person who wants something public uses
    `salmon-publish`.
+
+## 10. What was tried (2027-01-01)
+
+On a build machine: Ubuntu 26.04, kernel 7.0.0-48, rootless Podman 5.7.0 with crun 1.21 and pasta (20260120), nginx
+1.31.9 (`nginx:1.31.9-alpine`, the gateway's image), agents-exe built from its `main` at `f0ae8358` (it has no
+released program; what decides here about containers and messages is the same there as at `9a68f939`). The scripts are in
+[`experiments/tunnel-desk/`](../experiments/tunnel-desk/README.md).
+
+**1. Joining a network by path: works.** A container made as agents-exe makes it (`podman create --init ... sleep
+infinity`), with a web server on 127.0.0.1, and a helper with `--network ns:PATH`.
+- 20 times of 20: the page answered, also after `podman commit --pause`; `podman rm -f -t 2` removed the container
+  while the helper ran, as fast as without one (about half a second). The helper went on running and led to nothing.
+- What the helper has left then is a loopback. The machine's internet, which it reached through the session before, is
+  gone.
+- A helper that goes first leaves the session's app and internet as they were.
+- Control: with `--network container:NAME` the removal is refused ("has dependent containers").
+- So `podman unshare nsenter` was not needed, and not tried.
+
+**2. nginx as the helper: works, with a change.** A `stream` server from `unix:/run/page/page.sock` to 127.0.0.1:PORT,
+with `--cap-drop all`, `--read-only`, `no-new-privileges`, 64 MB and 16 processes at most.
+- With `--userns keep-id`, as the gateway has, it does not start (`crun: open /proc/sys/net/ipv4/ping_group_range:
+  Permission denied`). Without it, as uid 0 with no capability at all, it does.
+- A second nginx, under the gateway's settings and with the socket's directory read-only, got 50 MB through it
+  unchanged.
+- Control: a port nobody listens on gives an error. An app that stops and starts again is back under the same helper.
+- The helper cannot write to its image or its configuration. The session does not see the socket, and nothing new
+  listens in its network.
+- nginx makes the socket open to everybody (`0666`), so its directory has to be `0700`. A killed helper leaves the
+  socket's file: the sweep removes it.
+- `--timeout 5` ended the helper by itself.
+
+**3. A service on the machine keeps the container: works.** The server on a unix socket only; `show`, a sketch of the
+real one, asked it for the container, checked the label and started the helper.
+- With 10 s of idle time, 14 pages of 30 s in 14 sessions: the container was still up 24 s and more after the model's
+  last answer, and was saved 2 to 4 s after `show` ended by itself.
+- With the default 300 s, 2 pages of 610 s: still up 602 s after the last answer, and saved 3 and 4 s after the end.
+- Control: without `show`, the container is saved 13 to 16 s after the last answer, or 302 s with the default (8
+  sessions). With `idle.ignoreServices` it is saved as early although `show` runs, and `show` is ended (8 sessions).
+- A session deleted while its page is up: `show` is asked to stop and cleans up. With `show` killed before (`kill
+  -9`), the helper is left over and agents-exe still removes the container.
+- agents-exe stopped with a page up: `show` cleans up, and the container is saved.
+
+**4. The address reaching the model: not by itself.** The stand-in wrote down every request.
+- A model that answers right after `show`: its last request has the handle and no address, and no other request
+  follows. When the person writes again, the first request still has none; it comes after the next tool call. 16
+  sessions of 16.
+- A model that makes another call after `show`: the address is in the next request, or the one after that, as a
+  message. After a quick call it was in the next one when the tool says `"digest": {"per": "events", "n": 1}` (7 of
+  7), and in the one after when it says nothing (7 of 7): agents-exe then waits for a second of silence. After a call
+  of 3 s it was in the next one either way.
+- **The way around:** `processes` with `tail` right after `show` has the address in its answer, 7 times of 7.
+- A port nobody listens on fails the call, and the model reads why.
+
+**Not tried:** the owner's laptop, or any other distribution or version of Podman (with SELinux, as on Fedora, the
+gateway may not be let at the helper's socket); a real LLM, so whether a model follows the description; the real
+gateway, sign-in or tunnel; WebSockets and long streams; a container shared with a helper agent; agents-exe killed
+rather than stopped; several pages for hours.
 
 ## Where this departs from the first idea
 
