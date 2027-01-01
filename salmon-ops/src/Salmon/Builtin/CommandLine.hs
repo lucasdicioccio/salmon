@@ -832,7 +832,7 @@ runCommandParser =
                     <> Options.Applicative.metavar "SECONDS"
                     <> Options.Applicative.value (Registry.Http.defaultOptions.optTimeout `div` 1000000)
                     <> showDefault
-                    <> Options.Applicative.help "The longest one HTTP fetch may take, for the http(s)://, dns: and bucket registries; longer is a failed round."
+                    <> Options.Applicative.help "The longest an HTTP server may take to begin its answer, for the http(s)://, dns: and bucket registries; longer is a failed round. The whole answer has two minutes and 16 MiB, whatever is given here."
                 )
             <*> optional
                 ( strOption

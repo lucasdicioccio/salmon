@@ -256,7 +256,7 @@ helpUnchanged = case Opt.execParserPure Opt.defaultPrefs (Opt.info (CLI.runComma
         | any (`isPrefixOf` l) ["  --acme-", "  --journal "] = dropAcme (dropWhile ("     " `isPrefixOf`) ls)
         | otherwise = l : dropAcme ls
     dropAcme [] = []
-    helpHash = "b07d35b98d3118f46eeba3247c03480396278dac3aa8fb8175228537c83853c7"
+    helpHash = "fd94a805a7712c94767c806287a01ee9822f3dd556deb6d0ca773ee4cddd0f32"
 
 -------------------------------------------------------------------------------
 -- the port 80 side
