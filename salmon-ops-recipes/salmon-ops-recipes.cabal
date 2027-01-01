@@ -12,7 +12,7 @@ maintainer:         lucas@dicioccio.fr
 copyright:          2022-2026 Lucas DiCioccio
 category:           Development
 build-type:         Simple
-tested-with:        GHC == 9.10.3
+tested-with:        GHC == 9.10.3 || == 9.12.5 || == 9.14.2
 extra-doc-files:    CHANGELOG.md
 
 source-repository head
@@ -94,7 +94,7 @@ library
                    , SreBox.InterruptedUp
                    , SreBox.DebianPackageSmoke
                    , SreBox.CronFires
-    build-depends:    base >=4.16.3.0 && <4.22
+    build-depends:    base >=4.16.3.0 && <4.23
                     , aeson >=2.2.5.1 && <2.4
                     , async ^>=2.2.6
                     , base16-bytestring ^>=1.0.2.0
@@ -147,7 +147,7 @@ library
 executable salmon-wireguard-mesh-fixture
     main-is:          WireGuardMeshFixture.hs
     hs-source-dirs:   fixtures
-    build-depends:    base >=4.16.3.0 && <4.22
+    build-depends:    base >=4.16.3.0 && <4.23
                     , aeson >=2.2.5.1 && <2.4
                     , bytestring ^>=0.12.2.0
                     , directory ^>=1.3.8.5
@@ -169,7 +169,7 @@ executable salmon-wireguard-mesh-fixture
 executable salmon-cert-clock-fixture
     main-is:          CertClockFixture.hs
     hs-source-dirs:   fixtures
-    build-depends:    base >=4.16.3.0 && <4.22
+    build-depends:    base >=4.16.3.0 && <4.23
                     , mtl ^>=2.3.1
                     , salmon-ops ^>=0.5.0.0
                     , salmon-ops-recipes
@@ -182,7 +182,7 @@ executable salmon-cert-clock-fixture
 executable salmon-qemu-pg-rootfs-fixture
     main-is:          QemuPgRootfsFixture.hs
     hs-source-dirs:   fixtures
-    build-depends:    base >=4.16.3.0 && <4.22
+    build-depends:    base >=4.16.3.0 && <4.23
                     , directory ^>=1.3.8.5
                     , filepath ^>=1.5.4.0
                     , mtl ^>=2.3.1
@@ -197,7 +197,7 @@ executable salmon-qemu-pg-rootfs-fixture
 executable salmon-init-supervisor-fixture
     main-is:          SalmonInitSupervisorFixture.hs
     hs-source-dirs:   fixtures
-    build-depends:    base >=4.16.3.0 && <4.22
+    build-depends:    base >=4.16.3.0 && <4.23
                     , salmon-ops-recipes
     ghc-options:      -threaded
     default-language: Haskell2010
@@ -208,7 +208,7 @@ executable salmon-init-supervisor-fixture
 executable salmon-role-supervisor-fixture
     main-is:          RoleSupervisorFixture.hs
     hs-source-dirs:   fixtures
-    build-depends:    base >=4.16.3.0 && <4.22
+    build-depends:    base >=4.16.3.0 && <4.23
                     , salmon-ops-recipes
     ghc-options:      -threaded
     default-language: Haskell2010
@@ -219,7 +219,7 @@ executable salmon-role-supervisor-fixture
 executable salmon-supervision-role-fixture
     main-is:          SupervisionRoleFixture.hs
     hs-source-dirs:   fixtures
-    build-depends:    base >=4.16.3.0 && <4.22
+    build-depends:    base >=4.16.3.0 && <4.23
                     , salmon-ops-recipes
     ghc-options:      -threaded
     default-language: Haskell2010
@@ -230,7 +230,7 @@ executable salmon-supervision-role-fixture
 executable salmon-switch-role-fixture
     main-is:          SwitchRoleFixture.hs
     hs-source-dirs:   fixtures
-    build-depends:    base >=4.16.3.0 && <4.22
+    build-depends:    base >=4.16.3.0 && <4.23
                     , salmon-ops-recipes
     ghc-options:      -threaded
     default-language: Haskell2010
@@ -241,7 +241,7 @@ executable salmon-switch-role-fixture
 executable salmon-interrupted-up-fixture
     main-is:          InterruptedUpFixture.hs
     hs-source-dirs:   fixtures
-    build-depends:    base >=4.16.3.0 && <4.22
+    build-depends:    base >=4.16.3.0 && <4.23
                     , aeson >=2.2.5.1 && <2.4
                     , bytestring ^>=0.12.2.0
                     , mtl ^>=2.3.1
@@ -256,7 +256,7 @@ executable salmon-interrupted-up-fixture
 executable salmon-debian-packages-fixture
     main-is:          DebianPackagesFixture.hs
     hs-source-dirs:   fixtures
-    build-depends:    base >=4.16.3.0 && <4.22
+    build-depends:    base >=4.16.3.0 && <4.23
                     , optparse-applicative ^>=0.19.0.0
                     , optparse-generic ^>=1.5.3
                     , salmon-ops ^>=0.5.0.0
@@ -270,7 +270,7 @@ executable salmon-debian-packages-fixture
 executable salmon-crontask-fixture
     main-is:          CronTaskFixture.hs
     hs-source-dirs:   fixtures
-    build-depends:    base >=4.16.3.0 && <4.22
+    build-depends:    base >=4.16.3.0 && <4.23
                     , aeson >=2.2.5.1 && <2.4
                     , bytestring ^>=0.12.2.0
                     , mtl ^>=2.3.1
@@ -519,7 +519,7 @@ test-suite salmon-ops-recipes-test
                     , Test.InvokerEnvSpec
                     , Test.InvokerCwdSpec
     build-depends:    QuickCheck >=2.18.0.0 && <2.20
-                    , base >=4.16.3.0 && <4.22
+                    , base >=4.16.3.0 && <4.23
                     , async ^>=2.2.6
                     , aeson >=2.2.5.1 && <2.4
                     , base16-bytestring ^>=1.0.2.0
@@ -534,7 +534,7 @@ test-suite salmon-ops-recipes-test
                     , directory ^>=1.3.8.5
                     , filepath ^>=1.5.4.0
                     , free ^>=5.2
-                    , ghc-heap ^>=9.10.3
+                    , ghc-heap >=9.10.3 && <9.15
                     , http-client ^>=0.7.19
                     , http-client-tls >=0.3.6.4 && <0.5
                     , http-types ^>=0.12.6
@@ -589,7 +589,7 @@ benchmark graph-profiles
     other-modules:    Test.GraphFixture
                     , Test.DagReference
                     , Test.PathListReference
-    build-depends:    base >=4.16.3.0 && <4.22
+    build-depends:    base >=4.16.3.0 && <4.23
                     , aeson >=2.2.5.1 && <2.4
                     , bytestring ^>=0.12.2.0
                     , comonad ^>=5.0.10

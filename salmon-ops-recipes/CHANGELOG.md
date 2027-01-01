@@ -95,6 +95,7 @@
   `SreBox.Gcp.TrainingRun` with `SreBox.Gcp.BucketteGate` (Layer 0 only: never run against GCP).
 * `SreBox.DatabaseService`, `SreBox.DatabaseService.Request` (new): databases on one Postgres 16, opened and closed as a role that is
   not a superuser, from requests of a less trusted program; each has one login, made from a verifier, that reaches nothing else.
+* Builds with GHC 9.12.5 and 9.14.2 too (`base <4.23`). 9.10.3 stays the compiler it is made with.
 
 ## 0.5.0.0 -- 2026-12-13
 

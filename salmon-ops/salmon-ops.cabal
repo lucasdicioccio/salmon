@@ -12,7 +12,7 @@ maintainer:         lucas@dicioccio.fr
 copyright:          2022-2026 Lucas DiCioccio
 category:           Development
 build-type:         Simple
-tested-with:        GHC == 9.10.3
+tested-with:        GHC == 9.10.3 || == 9.12.5 || == 9.14.2
 extra-doc-files:    CHANGELOG.md
 extra-source-files:
                     ui/index.html
@@ -228,7 +228,7 @@ library
                    , Salmon.Reporter
                    , Salmon.Reporter.Tagged
                    , Salmon.Reporter.UpDownText
-    build-depends:    base >=4.16.3.0 && <4.22
+    build-depends:    base >=4.16.3.0 && <4.23
                     , array ^>=0.5.8.0
                     , async ^>=2.2.6
                     , aeson >=2.2.5.1 && <2.4
@@ -283,7 +283,7 @@ library
 executable salmon-ops-dot-fixture
     main-is:          DotFixture.hs
     hs-source-dirs:   fixtures
-    build-depends:    base >=4.16.3.0 && <4.22
+    build-depends:    base >=4.16.3.0 && <4.23
                     , mtl ^>=2.3.1
                     , salmon-core ^>=0.1.0.0
                     , salmon-ops ^>=0.5.0.0
@@ -299,7 +299,7 @@ executable salmon-ops-dot-fixture
 executable salmon-postgres-replication-fixture
     main-is:          PostgresReplicationFixture.hs
     hs-source-dirs:   fixtures
-    build-depends:    base >=4.16.3.0 && <4.22
+    build-depends:    base >=4.16.3.0 && <4.23
                     , mtl ^>=2.3.1
                     , salmon-core ^>=0.1.0.0
                     , salmon-ops ^>=0.5.0.0
@@ -315,7 +315,7 @@ executable salmon-postgres-replication-fixture
 executable salmon-qemu-host-setup-fixture
     main-is:          QemuHostSetupFixture.hs
     hs-source-dirs:   fixtures
-    build-depends:    base >=4.16.3.0 && <4.22
+    build-depends:    base >=4.16.3.0 && <4.23
                     , directory ^>=1.3.8.5
                     , mtl ^>=2.3.1
                     , filepath ^>=1.5.4.0
@@ -333,7 +333,7 @@ executable salmon-qemu-host-setup-fixture
 executable salmon-qemu-smoke-rootfs-fixture
     main-is:          QemuSmokeRootfsFixture.hs
     hs-source-dirs:   fixtures
-    build-depends:    base >=4.16.3.0 && <4.22
+    build-depends:    base >=4.16.3.0 && <4.23
                     , directory ^>=1.3.8.5
                     , mtl ^>=2.3.1
                     , filepath ^>=1.5.4.0
@@ -349,7 +349,7 @@ executable salmon-qemu-smoke-rootfs-fixture
 executable salmon-qemu-rootless-rootfs
     main-is:          QemuRootlessRootfsFixture.hs
     hs-source-dirs:   fixtures
-    build-depends:    base >=4.16.3.0 && <4.22
+    build-depends:    base >=4.16.3.0 && <4.23
                     , directory ^>=1.3.8.5
                     , mtl ^>=2.3.1
                     , salmon-core ^>=0.1.0.0
@@ -364,7 +364,7 @@ executable salmon-qemu-rootless-rootfs
 executable salmon-qemu-init-rootfs-fixture
     main-is:          QemuInitRootfsFixture.hs
     hs-source-dirs:   fixtures
-    build-depends:    base >=4.16.3.0 && <4.22
+    build-depends:    base >=4.16.3.0 && <4.23
                     , directory ^>=1.3.8.5
                     , mtl ^>=2.3.1
                     , filepath ^>=1.5.4.0
@@ -381,7 +381,7 @@ executable salmon-qemu-init-rootfs-fixture
 executable salmon-ops-serve-fixture
     main-is:          ServeFixture.hs
     hs-source-dirs:   fixtures
-    build-depends:    base >=4.16.3.0 && <4.22
+    build-depends:    base >=4.16.3.0 && <4.23
                     , aeson >=2.2.5.1 && <2.4
                     , directory ^>=1.3.8.5
                     , filepath ^>=1.5.4.0
@@ -404,7 +404,7 @@ executable salmon-ops-serve-fixture
 executable salmon-ops-plan-fixture
     main-is:          PlanFixture.hs
     hs-source-dirs:   fixtures
-    build-depends:    base >=4.16.3.0 && <4.22
+    build-depends:    base >=4.16.3.0 && <4.23
                     , aeson >=2.2.5.1 && <2.4
                     , containers >=0.6.8 && <0.8
                     , directory ^>=1.3.8.5
@@ -424,7 +424,7 @@ executable salmon-ops-plan-fixture
 executable salmon-ops-self-upload-fixture
     main-is:          SelfUploadFixture.hs
     hs-source-dirs:   fixtures
-    build-depends:    base >=4.16.3.0 && <4.22
+    build-depends:    base >=4.16.3.0 && <4.23
                     , aeson >=2.2.5.1 && <2.4
                     , optparse-applicative ^>=0.19.0.0
                     , optparse-generic ^>=1.5.3

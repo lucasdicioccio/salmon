@@ -12,7 +12,7 @@ maintainer:         lucas@dicioccio.fr
 copyright:          2022-2026 Lucas DiCioccio
 category:           Development
 build-type:         Simple
-tested-with:        GHC == 9.10.3
+tested-with:        GHC == 9.10.3 || == 9.12.5 || == 9.14.2
 extra-doc-files:    CHANGELOG.md
 
 source-repository head
@@ -29,7 +29,7 @@ library
                    , Salmon.Op.Track
                    , Salmon.Op.G
                    , Salmon.FoldBranch
-    build-depends:    base >=4.16.3.0 && <4.22
+    build-depends:    base >=4.16.3.0 && <4.23
                     , aeson >=2.2.5.1 && <2.4
                     , comonad ^>=5.0.10
                     , containers >=0.6.8 && <0.8
