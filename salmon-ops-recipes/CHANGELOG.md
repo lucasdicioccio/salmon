@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+* `SreBox.Gcp.CloudRunDeploy`, `SreBox.Gcp.PreviewEnvironment`, `SreBox.Gcp.PostgrestCloudRun`: a failed Cloud Run deploy is noticed by the
+  next pass and tried once per pass, and a deploy that replaces mounted secrets leaves no unused volume (`Gcp.CloudRun`, `salmon-ops`).
 * `SreBox.MinimalImage.plainImage` (new): an image of `salmon-init`, a configuration for it and programs, which nothing limits.
   The other images are made of the same files as before. `DiskParts` and `diskOf`, what all of them are made with, are exported.
 * `SreBox.WireGuardMesh`, `SreBox.WireGuardVpn.serverVpn`: under `run serve` an interface that was re-created gets its private key and

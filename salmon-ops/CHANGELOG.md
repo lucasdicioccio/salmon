@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+* **`Gcp.CloudRun`: a deploy whose revision never became ready is no longer taken for done.** The check now also reads how the last
+  deploy went. `run up` deploys again where it used to skip, and fails again until the cause is repaired; a deploy still going is
+  `Unknown`. The reason shown is Cloud Run's one-word `reason`, not its message. A service pinned to an older revision is fine as
+  long as its newest one is ready.
+* **`Gcp.CloudRun`: a failed deploy is tried once per pass, not six times**, unless the Cloud Run API was enabled a moment ago. A
+  permission granted seconds before (to read a secret, say) is no longer waited for: run `run up` again. New: `Core.retryingWhen`.
+* **`Gcp.CloudRun`: no secret volume is left behind when a secret's mount changes.** A deploy that sets secrets over a service that
+  mounts some passes `--remove-volume-mount` for those mounts, which needs gcloud 490.0.0 (August 2024) or newer. Volumes added by
+  hand that hold no secret stay. **A service that has such leftovers is deployed once more**, with a new revision, at the first
+  `run up` after the upgrade. Its `ref`, `help` and `notes`, and a first deploy's command line, are what they were. For who builds on
+  the library: `CloudRunCommand` has a new constructor, `RunDeployRemounting`.
 * **`Salmon.Op.Exclusive` (new): two nodes that need one thing to themselves say so by name**, `dynamics = [exclusive ["dpkg"]]`, and
   never act at the same time, in a pass of `run serve` (up and down) and while tended. Nodes that share no name still run side by side. A
   waiting node takes no place of `--max-concurrency`, and says once what it waits for and who has it. Nothing changes for a node that

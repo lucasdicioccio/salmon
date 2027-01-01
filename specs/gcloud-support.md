@@ -396,7 +396,7 @@ cloudRunService :: CloudRunService -> Op
 
 - **`up`**: `gcloud run deploy <name> --image=<image> --region=<region> ...`
 - **`check`**: `gcloud run services describe <name> --region=<region>` and verify the active revision points at `crsImage`.
-  *Built as:* `describe --format=json`, and the service's revision template compared exactly (not as a substring: `img:1` is not `img:10`) for the image, the service account and the plain environment variables as a set (`--set-env-vars` replaces the set, so an extra variable is drift). Secret-bound variables are not compared; every drift is named in the failure, never an env value; output that is not the expected JSON is `Unknown`. Layer 0 in `Test.GcpSpec`; the JSON shape follows Cloud Run's Knative-style service resource and has not been checked against a live `describe`.
+  *Built as:* `describe --format=json`, and the service's revision template compared exactly (not as a substring: `img:1` is not `img:10`) for the image, the service account and the plain environment variables as a set (`--set-env-vars` replaces the set, so an extra variable is drift). Secret-bound variables are not compared; every drift is named in the failure, never an env value; output that is not the expected JSON is `Unknown`. Layer 0 in `Test.GcpSpec`; the JSON shape follows Cloud Run's Knative-style service resource and has not been checked against a live `describe`. The last deploy counts too: one that failed is a `Failure` with Cloud Run's `reason`, one in progress is `Unknown`, and a `status` that does not say changes nothing. So do secret volumes that nothing mounts, when the declaration sets secrets.
 - **`down`**: `gcloud run services delete <name> --region=<region> --quiet`
 
 **Image lifecycle**: a CloudRun service node does not build or push images. It depends on an upstream node that pushes a Podman-built image to Artifact Registry. The image URL is part of the service spec, so changing the image triggers a new revision on `up`.
@@ -439,7 +439,7 @@ Dependencies ensure the bucket and repository exist before the VM starts, and SS
 | Artifact Registry | `gcloud artifacts repositories describe` | exists → `Success`; else `Failure` |
 | GCS bucket | `gcloud storage buckets describe gs://...` | exists → `Success`; else `Failure` |
 | IAM binding | `gcloud <resource> get-iam-policy <name>` | binding present → `Success`; else `Failure` |
-| CloudRun service | `gcloud run services describe` | exists and active revision matches image → `Success`; else `Failure` |
+| CloudRun service | `gcloud run services describe` | exists, matches the declaration and its newest revision is the ready one → `Success`; a deploy in progress → `Unknown`; else `Failure` |
 
 For resources with an `update` operation, prefer `describe → update-or-create` so that `up` remains idempotent even when parameters change.
 

@@ -264,11 +264,12 @@ guardCloudDns c = case c of
     CloudDns.RecordSetsDelete _ -> "RecordSetsDelete"
 
 cloudRunSamples :: [CloudRun.CloudRunCommand]
-cloudRunSamples = map ($ cloudRunService) [CloudRun.RunDeploy, CloudRun.RunDescribe, CloudRun.RunDelete, CloudRun.RunListNamed]
+cloudRunSamples = map ($ cloudRunService) [CloudRun.RunDeploy, (`CloudRun.RunDeployRemounting` ["/secrets/a"]), CloudRun.RunDescribe, CloudRun.RunDelete, CloudRun.RunListNamed]
 
 guardCloudRun :: CloudRun.CloudRunCommand -> String
 guardCloudRun c = case c of
     CloudRun.RunDeploy _ -> "RunDeploy"
+    CloudRun.RunDeployRemounting _ _ -> "RunDeployRemounting"
     CloudRun.RunDescribe _ -> "RunDescribe"
     CloudRun.RunDelete _ -> "RunDelete"
     CloudRun.RunListNamed _ -> "RunListNamed"
