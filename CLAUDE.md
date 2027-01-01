@@ -49,6 +49,7 @@ Dependency direction is strictly `salmon-core` ← `salmon-ops` ← `salmon-ops-
   `specs/purescript-purust-study.md`, `specs/purescript-purust-round-two.md`, `-round-three.md`, `-round-four.md` and `-round-five.md` (a PureScript port of
   `salmon-core`, `foldDag` and `salmon-migrator`, compiled with purust), kept to repeat their
   measurements. Outside every build; see its README.
+- `experiments/ghc-runtime-faults/`: two small programs that show two faults of GHC's runtime (`specs/ghc-upgrade.md`). Outside every build.
 - `experiments/acme-http01/`: one small program that gets a Let's Encrypt certificate by HTTP-01 with the
   published `acme-not-a-joke-*` packages. Its own `cabal.project`, outside every build; see its README.
 
@@ -66,7 +67,7 @@ cabal test --project-file=cabal.acme.project salmon-ops-acme   # not in `cabal b
 (cd rs && cargo test -p salmon-gpui)       # the window, headless; needs a recent Rust and GPUI's system libraries
 ```
 
-- GHC 9.10.3, no `source-repository-package` pins and no `allow-newer`. `cabal.project.local`
+- GHC 9.10.3 (the bounds also admit 9.12.5 and 9.14.2, `specs/ghc-upgrade.md`), no `source-repository-package` pins and no `allow-newer`. `cabal.project.local`
   (tracked) holds only `ignore-project: False`; nothing here depends on `dhall-json` any more.
   The experimental package needs `acme-not-a-joke ^>=0.3` (no `allow-newer` since 0.2), and
   several external bounds are wide ranges so it resolves with `kitchen-sink` (`RELEASING.md`).
