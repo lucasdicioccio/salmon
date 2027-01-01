@@ -28,11 +28,9 @@ module Publish (
 ) where
 
 import Control.Applicative ((<|>))
-import Control.Exception (bracket)
 import Control.Monad (unless, when)
 import Data.Aeson (FromJSON (..), ToJSON (..), (.:), (.:?), (.=))
 import qualified Data.Aeson as Aeson
-import qualified Data.ByteString.Lazy as LByteString
 import qualified Data.ByteString.Lazy.Char8 as LC8
 import Data.Functor.Identity (Identity, runIdentity)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
@@ -42,16 +40,13 @@ import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
 import qualified Data.Text.IO as Text
-import GHC.IO.Handle.Lock (LockMode (ExclusiveLock), hLock)
 import Options.Applicative (Parser, argument, auto, command, fullDesc, header, helper, info, long, many, metavar, option, optional, progDesc, showDefault, str, strOption, subparser, switch, value, (<**>))
 import qualified Options.Applicative as Options
 import Options.Generic (ParseRecord (..))
-import System.Directory (createDirectoryIfMissing, doesFileExist, getHomeDirectory, makeAbsolute, removeFile)
+import System.Directory (doesFileExist, getHomeDirectory, makeAbsolute, removeFile)
 import System.Exit (ExitCode (..), exitFailure)
 import System.FilePath ((</>))
-import System.IO (hClose, hPutStrLn, stderr)
-import System.Posix.Files (setFileMode)
-import System.Posix.IO (OpenFileFlags (..), OpenMode (ReadWrite), defaultFileFlags, fdToHandle, openFd)
+import System.IO (hPutStrLn, stderr)
 import System.Process (proc)
 import System.Process.ByteString (readCreateProcessWithExitCode)
 
@@ -63,7 +58,8 @@ import Salmon.Op.Configure (Configure (..))
 import Salmon.Op.Track (Track (..))
 import Salmon.Reporter (Reporter, ReporterM (..), reportPrint, silent)
 
-import SreBox.Experiments
+import SreBox.Experiments hiding (readLaptop)
+import qualified SreBox.Experiments as Experiments
 import SreBox.Experiments.Names (Access (..))
 import SreBox.TunnelJoin (JoinDoc (..), renderJoin)
 
@@ -206,8 +202,8 @@ leaves things the new declaration does not know of.
 replaces :: Experiment -> Experiment -> Bool
 replaces old new = shape old /= shape new
   where
-    shape :: Experiment -> (Access, Int, Maybe Bool)
-    shape e = (e.exp_access, e.exp_slot, case e.exp_source of LocalPort _ -> Nothing; FromImage i -> Just i.image_internet)
+    shape :: Experiment -> (Access, Int, (Int, Bool))
+    shape e = (e.exp_access, e.exp_slot, case e.exp_source of LocalPort _ -> (0, False); FromImage i -> (1, i.image_internet); FromSession _ -> (2, False))
 
 program :: Reporter Report -> Spec -> Op
 program r spec = case spec of
@@ -234,22 +230,11 @@ readLaptop :: FilePath' -> IO Laptop
 readLaptop given = do
     home <- getHomeDirectory
     let path = fromMaybe (home </> ".config/salmon-publish/laptop.json") given
-    there <- doesFileExist path
-    unless there $ failWith (path <> " is not there: it is what `salmon-sites laptop-file` prints on the server")
-    l <- either (failWith . ((path <> ": ") <>)) pure . laptopFromFile home =<< LByteString.readFile path
-    case laptopProblems l of
-        [] -> pure l
-        ps -> failWith (path <> ": " <> Text.unpack (Text.intercalate "; " ps))
+    either failWith pure =<< Experiments.readLaptop home path
 
-{- | One command at a time: two would give one part of the networks twice. The
-lock is closed on exec: podman leaves helpers running, which would inherit it
-and hold it for as long as they live.
--}
+-- | One command at a time, for as long as it takes.
 locked :: Laptop -> IO a -> IO a
-locked l act = do
-    createDirectoryIfMissing True l.laptop_state_dir
-    setFileMode l.laptop_state_dir 0o700
-    bracket (fdToHandle =<< openFd (l.laptop_state_dir </> "lock") ReadWrite defaultFileFlags{creat = Just 0o600, cloexec = True}) hClose $ \h -> hLock h ExclusiveLock >> act
+locked l act = lockLaptop l Nothing act >>= maybe (failWith "the laptop's lock could not be had") pure
 
 type Drive = Reporter (UpDown.Report Extension) -> (forall a. Identity a -> IO a) -> Op -> IO Bool
 
@@ -285,10 +270,18 @@ list asJson l = do
     from e = case e.exp_source of
         LocalPort p -> "127.0.0.1:" <> Text.pack (show p)
         FromImage i -> i.image_ref
+        FromSession s -> "port " <> Text.pack (show s.session_port) <> " of the session " <> s.session_id
     -- a port's socket is always there: its program is somebody else's
     state :: Experiment -> IO Text
-    state e = do
-        let unit = unitName l e.exp_name <> (case e.exp_source of LocalPort _ -> ".socket"; FromImage _ -> ".service")
+    state e = case e.exp_source of
+        LocalPort _ -> unitState e ".socket"
+        FromImage _ -> unitState e ".service"
+        FromSession _ -> do
+            (_, out, _) <- readCreateProcessWithExitCode (proc "podman" ["container", "inspect", "--format={{.State.Status}}", Text.unpack (unitName l e.exp_name)]) ""
+            pure (if Text.strip (Text.decodeUtf8Lenient out) == "running" then "page" else "over")
+    unitState :: Experiment -> Text -> IO Text
+    unitState e kind = do
+        let unit = unitName l e.exp_name <> kind
         (_, out, _) <- readCreateProcessWithExitCode (proc "systemctl" ["--user", "is-active", Text.unpack unit]) ""
         pure $ case (Text.strip (Text.decodeUtf8Lenient out), e.exp_source) of
             ("active", LocalPort _) -> "port"

@@ -267,6 +267,7 @@ above, where this project's own conventions get enforced:
 | `DNSRegistration` | DNS record registration |
 | `Environment` | environment/machine bootstrapping |
 | `Experiments` | a laptop's experiments in rootless containers behind one tunnel (`salmon-publish`) |
+| `TunnelDesk` | an agents-exe session shows its app there (`salmon-desk`) |
 | `Initialize`, `RemoteBootstrap`, `FollowService` | a machine's first setup, here or over ssh, then its follower service |
 | `JWTSigning` | JWT signing key management |
 | `MicroDNS`, `MicroDNSZone` | a minimal DNS server setup; one delegated public zone |
@@ -334,6 +335,7 @@ command line and what of it has been run:
 | `salmon-cloudrun` | Cloud Run services, their environment and secret bindings, and a load balancer in front, from one declarative JSON file (run once against a real project, without the load balancer; the rest is Layer 0 only) |
 | `salmon-gpu-train`, `salmon-buckette-gate` | a disposable GPU training run on a GCE instance, and the budget gate it can ask (Layer 0 only: never run against GCP) |
 | `salmon-publish` | publish experiments (containers or local ports) from a laptop behind one GitHub sign-in, one command each — see [`resources/salmon-apps.md`](resources/salmon-apps.md#salmon-publish) |
+| `salmon-desk` | an agents-exe session shows the app it wrote, from a laptop behind that same sign-in — see [`resources/salmon-apps.md`](resources/salmon-apps.md#salmon-desk) |
 | `salmon-toy-qemu-pg-ha` | the `salmon-pgpair` demo on three qemu guests, with a client that keeps writing while the primary moves |
 | `salmon-fleet` | the controller's side of pull mode: `status DIR` folds the hosts' status documents into one line per host; `keygen`/`sign` make signed documents |
 | `salmon-tui` | a terminal client for `run serve --http` (or `--http-tcp`) |

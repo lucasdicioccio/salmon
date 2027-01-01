@@ -74,6 +74,7 @@ entry says so, and says against what.
 | `salmon-cloudrun` | Cloud Run services, secrets and a load balancer from one JSON file | no | once against a real project, without the load balancer (Layer 4) |
 | `salmon-gpu-train`, `salmon-buckette-gate` | a disposable GPU training run on a GCE instance, and the budget gate it can ask | no | Layer 0 only |
 | `salmon-publish` | experiments from a laptop, each under its own name behind one GitHub sign-in | no | in containers (Layer 2); 24 at once against a virtual machine as the server, with a stand-in for GitHub |
+| `salmon-desk` | the app of an agents-exe session, shown from a laptop behind that same sign-in with two tool calls | no | the program, podman and the laptop's gateway in containers, with stand-ins for agents-exe and the tunnel (Layer 2) |
 | `salmon-sites config agents` | agents-exe behind the sign-in of `salmon-sites`, with its agents, endpoints and keys, and a container per conversation (experimental package) | no | end to end in a virtual machine, with stand-ins for GitHub and the LLM services |
 | `salmon-toy-qemu-pg-ha` | the `salmon-pgpair` demo on three qemu guests it makes itself | no | the one-shot demo; the `run serve` session not with guests booted |
 | `salmon-toy-clickhouse` | a ClickHouse cluster under rootless podman: Keeper, replicas, migrations, backups, a restore drill | no | Layer 0; the same graphs against podman (Layer 2, opt-in) and by hand through the binary |
@@ -1064,6 +1065,101 @@ and end to end, with 24 experiments, against a virtual machine as the server and
 a stand-in for GitHub. An experiment that is a
 small Go server takes 2.6 MiB in all. Not
 run: a real GitHub account on the shared sign-in, and a laptop's real sleep.
+
+### salmon-desk
+
+An agent that runs in an agents-exe container shows the web app it wrote, at an
+address behind the sign-in of [salmon-publish](#salmon-publish). Design:
+[`specs/tunnel-desk.md`](../specs/tunnel-desk.md).
+
+> **An app shown from a laptop can reach your home network.** It runs in the
+> session's container, and on a laptop nothing keeps that container from your
+> router, your printer or your other machines. An agent that was tricked by a page
+> it read can write an app that shows them to whoever is signed in. Show only to
+> people you would let on that network, and look at what the agent wrote.
+
+**You need** `salmon-publish laptop up` working on this laptop, and agents-exe run
+by the same user, as a server with a socket, with its sessions in containers:
+
+```sh
+agents-exe --agent-file agent.json serve --socket "$XDG_RUNTIME_DIR/agents.sock" --session-sandbox podman ...
+```
+
+**Once**, say where that socket is, in `~/.config/salmon-desk/desk.json`:
+
+```json
+{ "agents_socket": "/run/user/1000/agents.sock" }
+```
+
+`laptop_file` (when it is not `~/.config/salmon-publish/laptop.json`), `pages`, `hours`
+and `most_hours` can be added. They lower the limits below and cannot raise them.
+
+**The tool** is one entry in the agent's file, in `bashToolboxes`. The `"runs": "host"`
+is what keeps it on the laptop and out of the container:
+
+```json
+{ "tag": "SingleTool", "contents": { "Path": "/home/anna/.local/bin/salmon-desk", "runs": "host" } }
+```
+
+Leave `idle.ignoreServices` out of the agent's `sessionSandbox` (or `false`): with it
+agents-exe removes the container five minutes after the last answer, page and all. And
+`"net": "host"` is refused: such a container's ports are the laptop's.
+
+**Then the agent** starts its app in the background and makes two calls:
+
+1. `show` (in agents-exe `bash_show`) with `{"port": "8000", "name": "sales"}`, and
+   `"hours": "2"` if it likes. The answer is a handle, without the address;
+2. `processes` with `{"command": "tail", "process": "p-4f95227e"}`, which has
+   `https://sales-k7m2q9xw-anna.proj.example.org` and until when it is open.
+
+The tool's description says so to the model. Each page holds one of the containers
+that may run at once: raise `--session-sandbox-max-running` by two if memory allows.
+
+- **Limits**: 4 hours unless the agent asks for more, 24 at most; one page per session,
+  two per laptop. Always behind the sign-in: there is no option for less.
+  To give the public something, use `salmon-publish add --public`.
+- **The same session and name have the same address**, also after the page ended or the
+  container was restored. No other session ever gets it.
+- **It ends** when its time is over, the agent stops it (`processes`, `stop`), the session
+  is deleted or saved, or you remove it. While the app is down the address says "Not running".
+- **You**: `salmon-desk list`, `salmon-desk remove sales-k7m2q9xw`, and
+  `~/.local/state/salmon-publish/desk/log`, with one line for each start and end.
+- **Helper agents** that share their caller's container share its page too.
+
+**A process killed** (`kill -9`, out of memory) leaves its page. The next `show` removes it, and so does
+`salmon-desk sweep`; podman ends its helper a minute after its time in any case.
+To have that within a minute, give the sweep a timer, in `~/.config/systemd/user/`:
+
+```ini
+# salmon-desk-sweep.service
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/salmon-desk sweep
+```
+
+```ini
+# salmon-desk-sweep.timer
+[Timer]
+OnBootSec=1min
+OnUnitInactiveSec=1min
+[Install]
+WantedBy=timers.target
+```
+
+```sh
+systemctl --user daemon-reload && systemctl --user enable --now salmon-desk-sweep.timer
+```
+
+**What is where.** The container gets nothing: no key, no token, no file, no socket. The
+tool runs as you, outside it, and agents-exe tells it which session called. The tunnel's key
+stays in the tunnel's container. What visitors' browsers are exposed to is what
+salmon-publish's section says of any experiment, and here the page was written by an agent:
+treat it as a stranger's, and keep the domain for these pages alone.
+
+**Run** in containers (Layer 2: `Test.DeskSpec`), with a stand-in for agents-exe's socket, the
+laptop's real gateway and no tunnel. Not run: with a real agents-exe, a real model, a real
+tunnel or the sign-in, on SELinux, or for hours; and an agents-exe with `--auth-tokens`, whose socket
+then asks for a token, is refused with a sentence.
 
 ### salmon-sites config app
 

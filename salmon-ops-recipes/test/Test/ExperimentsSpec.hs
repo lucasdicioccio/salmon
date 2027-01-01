@@ -18,12 +18,15 @@ import Control.Exception (bracket, finally)
 import Control.Monad (forM_, unless, void)
 import qualified Data.Aeson as Aeson
 import qualified Data.ByteString.Lazy.Char8 as LC8
+import qualified Crypto.Hash.SHA256 as SHA256
+import qualified Data.ByteString.Base16 as Base16
 import Data.Either (isLeft)
 import Data.Functor.Identity (runIdentity)
 import Data.List (nub)
 import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import qualified Data.Text as Text
+import qualified Data.Text.Encoding as Text
 import qualified Data.Text.IO as Text
 import System.Directory (doesFileExist, getHomeDirectory, listDirectory)
 import System.Environment (lookupEnv)
@@ -165,6 +168,17 @@ tests =
             let texts = Text.unlines (concat [n.shorthand : n.extension.help : n.extension.notes | o <- [laptopOp silent l, experimentOp silent l (with i)], n <- Map.elems (nodes o)])
             assertBool "" (Text.pack env `Text.isInfixOf` texts || not ("TOKEN" `Text.isInfixOf` texts))
             forM_ ["correct-horse", key] $ \t -> assertBool "a secret is told" (not (t `Text.isInfixOf` texts))
+        , testCase "images, local ports and the laptop itself render as they did before there were sessions (pinned)" $ do
+            let wide = (image alpine 8000){image_hardened = False, image_internet = True, image_args = ["sh"], image_env_file = Just "/home/anna/secret.env"}
+                drawn o = Text.unlines (concat [[n.shorthand, tshow n.extension.ref, n.extension.help] <> n.extension.notes | n <- Map.elems (nodes o)])
+                texts =
+                    [ drawn (laptopOp silent laptop)
+                    , drawn (experimentOp silent laptop demo)
+                    , drawn (experimentOp silent laptop demo{exp_name = "wide", exp_slot = 3, exp_source = FromImage wide})
+                    , drawn (experimentOp silent laptop demo{exp_name = "notes", exp_access = Public, exp_slot = 1, exp_source = LocalPort 3000})
+                    , Text.concat [renderGateway laptop, renderRoute laptop demo, renderAttachment laptop demo, Quadlet.renderContainer (experimentContainer laptop (with wide) wide)]
+                    ]
+            assertEqual "taken before FromSession" ["e6efc96e7e33d36b", "bf6b73c1a5c2b95f", "3f5c1b873c1da658", "d79d6a01ade821f5", "0659919076f8c0bc"] (map (Text.take 16 . Text.decodeUtf8 . Base16.encode . SHA256.hash . Text.encodeUtf8) texts)
         , testCaseSteps "Layer 2: published, apart from each other and from this machine, stopped, removed" laptopRun
         ]
   where

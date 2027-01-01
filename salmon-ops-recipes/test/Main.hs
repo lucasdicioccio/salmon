@@ -199,6 +199,7 @@ import qualified Test.TunnelSidecarSpec as TunnelSidecarSpec
 import qualified Test.QuestionSpec as QuestionSpec
 import qualified Test.ExperimentsEdgeSpec as ExperimentsEdgeSpec
 import qualified Test.ExperimentsSpec as ExperimentsSpec
+import qualified Test.TunnelDeskSpec as TunnelDeskSpec
 import qualified Test.SsoFrontSpec as SsoFrontSpec
 import qualified Test.BucketteNotifierSpec as BucketteNotifierSpec
 import qualified Test.SharedDirSpec as SharedDirSpec
@@ -578,6 +579,7 @@ main = JWTSigningSpec.unlessSigningChild . AccountOrderingSpec.unlessAccountChil
             , TunnelSidecarSpec.tests
             , QuestionSpec.tests
             , ExperimentsSpec.tests
+            , TunnelDeskSpec.tests
             , ExperimentsEdgeSpec.tests
             , SsoFrontSpec.tests
             , BucketteNotifierSpec.tests

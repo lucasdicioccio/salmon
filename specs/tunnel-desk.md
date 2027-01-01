@@ -1,8 +1,10 @@
 # A tunnel desk: an agents-exe session shows its app with two tool calls
 
-Status: design, nothing built. The owner answered the questions at the end on 2026-12-30, all as recommended. Card 1 is
-done: the four untried points were tried on 2027-01-01 ([section 10](#10-what-was-tried-2027-01-01)). Three work, one of them with
-a change; the fourth does not, and has a way around: **the address takes the agent a second call**. Card 2 is next.
+Status: **cards 1 and 2 are built**: on a laptop, `salmon-desk` ([guide](../resources/salmon-apps.md#salmon-desk)), tested with
+stand-ins and not yet with a real agents-exe and tunnel. Cards 3 to 6 are not. The owner answered the questions at the end on
+2026-12-30, all as recommended. The four untried points were tried on 2027-01-01 ([section 10](#10-what-was-tried-2027-01-01)):
+three work, one of them with a change; the fourth does not, and has a way around: **the address takes the agent a second call**.
+[Section 11](#11-what-card-2-built) says where the program differs from the text before it.
 
 Asked for by the owner on 2026-12-30: let an agent that runs in an agents-exe container show the app it wrote, with as
 little ceremony as possible, and without a tunnel token that could leak from the container.
@@ -59,9 +61,9 @@ address, `box1` is the machine, and the desk makes the middle part.
 | hub | TLS, sign-in; sends every name ending in `-box1` to that machine. Set up once, by root | exists (`SreBox.PublicSites`, `experiments`) |
 | tunnel's kit | carries requests to the gateway; case A only | exists (`rs/salmon-tunnel-kit`) |
 | gateway | leads a name to its page, or answers 404 or "not running" | exists (`SreBox.Experiments`) |
-| helper | passes bytes between a socket and the app's port, in a locked-down container | **new**; the gateway's nginx image does it (*tried*) |
-| `show` | checks, starts the helper, adds the name, waits, takes both away | **new** |
-| sweep | a timer, every minute: removes what a killed `show` left | **new** |
+| helper | passes bytes between a socket and the app's port, in a locked-down container | exists (card 2); the gateway's nginx image does it |
+| `show` | checks, starts the helper, adds the name, waits, takes both away | exists (card 2): `salmon-desk run` |
+| sweep | a timer, every minute: removes what a killed `show` left | exists (card 2): `salmon-desk sweep`; the timer is by hand until card 4 |
 
 **All but the hub runs as the account agents-exe runs as.** The session containers are in that account's own Podman;
 besides root, nobody else can put something in their network. A desk under another account would need a way to give
@@ -273,7 +275,7 @@ saved after.
 | # | Card | Size | Needs |
 |---|---|---|---|
 | 1 | **Done**, section 10. Try the untried points in throwaway containers: joining a network by path and removing the container meanwhile; nginx as the helper; a service on the machine that keeps a container alive; the address reaching the model | small | |
-| 2 | The new source in `SreBox.Experiments`, the binary, the test above, a page in the guide | medium | 1 |
+| 2 | **Done**, section 11. The new source in `SreBox.Experiments`, the binary, the test above, a page in the guide | medium | 1 |
 | 3 | Case B on the hub: names to a socket, a machine without a tunnel | medium | 2 |
 | 4 | `SreBox.AgentsExe`: the tool, the limits and the timer, from `agents.json` | small | 3 |
 | 5 | The hub's log without queries for experiments; a limit of connections per page | small | |
@@ -349,6 +351,25 @@ real one, asked it for the container, checked the label and started the helper.
 gateway may not be let at the helper's socket); a real LLM, so whether a model follows the description; the real
 gateway, sign-in or tunnel; WebSockets and long streams; a container shared with a helper agent; agents-exe killed
 rather than stopped; several pages for hours.
+
+## 11. What card 2 built
+
+`SreBox.TunnelDesk`, a third source in `SreBox.Experiments`, and the program `salmon-desk`. Where it differs from the sections before:
+
+- **The tool's entry is the program itself** (`describe`, `run`), with its settings in a file: agents-exe passes no fixed arguments
+  to a tool. `hours` is a third argument, which the agent may leave out.
+- **The address is told once the gateway answers for it**, asked with curl in the gateway's container: nginx takes a new
+  configuration some moments after it was told to.
+- **Every `show` sweeps first**, so a page left over does not wait for the timer where there is none.
+- **The operator's file can lower the limits, not raise them.**
+- **The session is the one the container was made for.** A helper agent that shares its caller's container gets the caller's page and
+  address, and the two count as one.
+- **The container can see that there is a helper**, though no file of it: `/proc/net/unix` lists the sockets of a network, here
+  `/run/page/page.sock`, a path that exists in the helper's container alone.
+- **An app that answers, but not in HTTP, is refused.** One that takes longer than three seconds for its first word is taken.
+- **An agents-exe that asks for a token on its socket** (`--auth-tokens`) is not supported: the call fails and says so.
+
+`Test.DeskSpec` is the test of section 8, with the real program; `Test.TunnelDeskSpec` has the pure parts.
 
 ## Where this departs from the first idea
 

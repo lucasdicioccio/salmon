@@ -4,6 +4,9 @@
 
 * `salmon-database-machine` (new): the disk of a Debian machine without systemd, with ssh and Postgres, and the program that runs it
   under `salmon-init` (`SreBox.DatabaseMachine`).
+* `salmon-desk` (new): an agents-exe session shows the app in its container, from a laptop where `salmon-publish` works, behind the
+  same sign-in and for a few hours. Nothing is given to the container (`SreBox.TunnelDesk`). `salmon-publish list` and `remove` know
+  such pages. Never tried with a real agents-exe, tunnel or sign-in: stand-ins only.
 * `salmon-minimal-image config plain` (new): an image of `salmon-init`, a configuration for it and programs, and nothing else.
   `salmon-machine config program --file` also takes an image's whole declaration, not only its `decl_spec`.
 * `salmon-mail-server config stack --file FILE` (new): the mail server, a database and a program that uses both (`SreBox.MailStack`).

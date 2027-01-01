@@ -1,7 +1,7 @@
 # The four untried points of the tunnel desk
 
 Small scripts behind "What was tried" in [`specs/tunnel-desk.md`](../../specs/tunnel-desk.md). They are sketches to learn
-from, not the desk: no gateway's route, no limits, no lock, and an address that leads nowhere. Outside the repository's
+from, not the desk, which is `salmon-desk`: no gateway's route, no limits, no lock, and an address that leads nowhere. Outside the repository's
 builds.
 
 | File | What it is |

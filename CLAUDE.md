@@ -28,7 +28,7 @@ Dependency direction is strictly `salmon-core` ← `salmon-ops` ← `salmon-ops-
   capability/DNS probes), `salmon-fleet` (status fold, `keygen`, `sign`), `salmon-tui` (brick
   client of `serve --http`), `salmon-docs-sync`, `salmon-gcp-toy`, `salmon-cloudrun` (a Cloud Run turnup from one JSON file),
   `salmon-openbao` (an OpenBao store whose holders alone can open it), `salmon-llm` (a llama.cpp chat server with a key),
-  `salmon-minimal-image` (a machine image for one stateless job), `salmon-machine` (its supervisor when salmon runs it), `salmon-database-machine` (a Debian without systemd: network, ssh, Postgres), `salmon-publish` (a laptop's experiments behind one shared sign-in),
+  `salmon-minimal-image` (a machine image for one stateless job), `salmon-machine` (its supervisor when salmon runs it), `salmon-database-machine` (a Debian without systemd: network, ssh, Postgres), `salmon-publish` (a laptop's experiments behind one shared sign-in), `salmon-desk` (an agents-exe session's app there),
   `salmon-control-plane` (a Postgres pair or a Patroni cluster, bouncers, app instances, nginx LBs and DNS from one JSON file),
   `salmon-toy-qemu-pg-ha`, `salmon-toy-clickhouse` (Keeper, a replicated cluster, migrations, backups and a
   restore drill, under rootless podman), `salmon-mail-sending` (programs send mail through a provider), `salmon-mail-server` (a mail server for sending, with accounts), `salmon-microdns-zone` (one delegated DNS zone
@@ -257,7 +257,7 @@ Details for each are in `resources/module-notes.md` under the same names.
 | ClickHouse server (quadlet, drop-ins), databases, users, grants | `Nodes/ClickHouse.hs` | |
 | Small projects (containers, apps behind a tunnel, sign-in fronts) and kitchen-sink sites behind one nginx, `salmon-sites` (experimental package; run on a public machine) | `SreBox.PublicSites`, `SreBox.TunnelledApp` in `salmon-ops-recipes-experimental` | |
 | Many experiments from a laptop behind one sign-in, `salmon-publish` | `SreBox.Experiments`, `Nginx.Edge` (`edge_gate`), `SsoFront` (`ssoShared`), `SreBox.PublicSites` (`experiments`) | `resources/salmon-apps.md` |
-| An agents-exe session shows its app with two tool calls (a design, nothing built; tries in `experiments/tunnel-desk/`) | | `specs/tunnel-desk.md` |
+| An agents-exe session shows its app from a laptop with two tool calls, `salmon-desk` | `SreBox.TunnelDesk`, `SreBox.Experiments` (`FromSession`), `Test.TunnelDeskSpec`, `Test.DeskSpec` (in `salmon-apps`) | `specs/tunnel-desk.md`, `resources/salmon-apps.md` |
 | Programs send mail through a provider (`salmon-mail-sending`): Postfix, SPF, DKIM, DMARC, asking DNS for them | `SreBox.MailSending`, `SreBox.MailSending.Dns`, `Nodes/{Postfix,DnsAnswers}.hs`, `Gcp.CloudDns.sharedRecordSet`, `Test.MailSending{,Lab}Spec` | `resources/mail-sending.md` |
 | A mail server for sending, with accounts (`salmon-mail-server`): Postfix, Dovecot for passwords, rspamd for senders and DKIM, limits, reverse name and port 25 | `SreBox.MailServer{,.Types,.Files,.Accounts}`, `Nodes/{DirectMail,Postfix}.hs`, `Test.MailServer{,Lab}Spec` | `resources/mail-server.md` |
 | A program with its database and its account on that mail server, from one file (`salmon-mail-server config stack`) | `SreBox.MailStack`, `Test.MailStack{,Lab}Spec` | `resources/mail-stack.md` |
