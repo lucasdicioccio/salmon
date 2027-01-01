@@ -1,0 +1,63 @@
+#!/usr/bin/env python3
+"""A sketch of the desk's `show`, to try agents-exe with: a v2 service tool that runs on the machine, outside the
+session's container. Not the product: no gateway, no limits, no lock, an address that leads nowhere.
+
+Under the name show_now it is the same tool, with every line mailed to the model at once (process.digest)."""
+import hashlib, hmac, json, os, signal, subprocess, sys, time
+
+me = os.path.basename(sys.argv[0])
+here = os.path.dirname(os.path.realpath(sys.argv[0]))
+
+if sys.argv[1] == "describe":
+    arg = lambda name, what: {"name": name, "description": what, "type": "string", "backing_type": "string", "arity": "single", "mode": "dashdashspace"}
+    print(json.dumps({
+        "protocol": 2, "slug": me, "description": "Shows the app on a port of your container to the people you talk to.",
+        "args": [arg("port", "the port the app listens on"), arg("name", "a short name"), arg("seconds", "for how long")],
+        "process": {"mode": "service", "output": {"framing": "jsonl", "event": {"type": "object"}},
+                    "ready": {"kind": "line", "match": "https://"},
+                    "digest": {"per": "events", "n": 1} if me == "show_now" else {"per": "round"}},
+        "runtime": {"timeout": {"start": 20, "stop": 10}, "on_exit": "report", "cancel": "SIGTERM"}}))
+    sys.exit()
+
+args = dict(zip(sys.argv[2::2], sys.argv[3::2]))
+port, name, seconds = int(args["--port"]), args["--name"], float(args["--seconds"])
+sid = os.environ["AGENT_SESSION_ID"]
+work = os.environ["DESK_WORK"]; prefix = os.environ["DESK_PREFIX"]
+page = f"{work}/pages/{sid}"; helper = f"{prefix}-helper-{sid}"
+
+def run(*argv): return subprocess.run(argv, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+def log(what):
+    with open(f"{work}/show.log", "a") as f: f.write(json.dumps({"at": time.time(), "pid": os.getpid(), "session": sid, "what": what}) + "\n")
+def fail(why): log(f"failed: {why}"); sys.exit(why)
+def answers(): return run("curl", "-sf", "-m", "2", "--unix-socket", f"{page}/page.sock", "http://app/").returncode == 0
+
+# agents-exe says which container is the session's; its label has to agree.
+box = json.loads(run("curl", "-s", "--unix-socket", f"{work}/agents.sock", f"http://x/v1/sessions/{sid}/sandbox").stdout)
+container = box["record"]["instance"]["name"]
+seen = run("podman", "inspect", "--format", '{{.Id}} {{.NetworkSettings.SandboxKey}} {{index .Config.Labels "agents-exe.session"}}', container).stdout.split()
+if len(seen) != 3 or seen[2] != sid: fail(f"no container of this session: {seen}")
+
+os.makedirs(page, 0o700)
+with open(f"{here}/nginx.conf") as f: conf = f.read().replace("APP_PORT", str(port))
+with open(f"{page}/nginx.conf", "w") as f: f.write(conf)
+made = run("podman", "run", "-d", "--name", helper, "--network", "ns:" + seen[1], "--user", "0:0", "--cap-drop", "all",
+           "--security-opt", "no-new-privileges", "--read-only", "--pull", "never", "--timeout", str(int(seconds) + 5),
+           "-v", f"{page}:/run/page", os.environ["DESK_NGINX"], "nginx", "-c", "/run/page/nginx.conf")
+def stop(why):
+    run("podman", "rm", "-f", "-t", "2", helper); run("rm", "-rf", page); log(f"ended: {why}")
+def on_term(*_): stop("asked to stop"); sys.exit(0)
+signal.signal(signal.SIGTERM, on_term)
+if made.returncode: stop("no helper"); fail(made.stderr)
+for _ in range(25):
+    if answers(): break
+    time.sleep(0.2)
+else: stop("nothing answers"); fail(f"nothing answers on port {port}")
+
+label = hmac.new(b"not a secret: a sketch", f"{sid}/{name}".encode(), hashlib.sha256).hexdigest()[:8]
+log(f"up on {container}")
+print(json.dumps({"url": f"https://{name}-{label}-box1.example.net", "seconds": seconds}), flush=True)
+end = time.time() + seconds
+while time.time() < end:
+    time.sleep(1)
+    if run("podman", "inspect", "--format", "{{.Id}}", container).stdout.strip() != seen[0]: stop("the container went"); sys.exit(0)
+stop("time over")
