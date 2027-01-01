@@ -35,6 +35,11 @@ A 'LocalPort' is a program running as you, on the laptop: nothing here
 confines it. The gateway gets a unix socket that leads to that port and to
 no other (systemd's @systemd-socket-proxyd@).
 
+A 'FromSession' is a port in the container of an agents-exe session, for
+"SreBox.TunnelDesk": a second, locked-down nginx (the /helper/) in that
+container's network leads from a unix socket to the port. It never has a page
+without the sign-in.
+
 = What stays on the laptop
 
 @run down@ of an experiment removes its container, networks and files, and of
@@ -51,6 +56,7 @@ module SreBox.Experiments (
     Source (..),
     Image (..),
     image,
+    SessionPort (..),
     experimentProblems,
     url,
 
@@ -63,6 +69,8 @@ module SreBox.Experiments (
     gatewayName,
     gatewayContainer,
     experimentContainer,
+    renderHelper,
+    helperArgs,
     renderGateway,
     renderRoute,
     renderAttachment,
@@ -75,6 +83,13 @@ module SreBox.Experiments (
     recordPath,
     published,
 
+    -- * On the laptop
+    gatewayAnswersFor,
+    readLaptop,
+    lockLaptop,
+    tryLockFile,
+    writePrivately,
+
     -- * Nodes
     Report (..),
     laptopOp,
@@ -83,7 +98,8 @@ module SreBox.Experiments (
     tunnelKey,
 ) where
 
-import Control.Exception (IOException, throwIO, try)
+import Control.Concurrent (threadDelay)
+import Control.Exception (IOException, bracket, finally, throwIO, try)
 import Control.Monad (unless, void, when)
 import Data.Aeson (FromJSON (..), ToJSON (..), (.:), (.:?), (.=))
 import qualified Data.Aeson as Aeson
@@ -91,23 +107,31 @@ import qualified Data.Aeson.KeyMap as KeyMap
 import Data.Bits (shiftR, (.&.))
 import qualified Data.ByteString as ByteString
 import qualified Data.ByteString.Base64 as Base64
+import qualified Data.ByteString.Char8 as C8
 import qualified Data.ByteString.Lazy as LByteString
 import qualified Data.Char as Char
 import Data.Either (rights)
 import Data.List (find, sort)
+import qualified Data.Map.Strict as Map
 import Data.Maybe (isJust, isNothing)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
+import Data.Time (UTCTime, diffUTCTime, getCurrentTime)
 import Data.Word (Word32)
 import GHC.Generics (Generic)
+import GHC.IO.Handle.Lock (LockMode (ExclusiveLock), hTryLock)
+import qualified Network.Socket as Socket
+import qualified Network.Socket.ByteString as Socket
 import System.Directory (createDirectoryIfMissing, doesFileExist, listDirectory, removeDirectory, renameFile)
 import System.Exit (ExitCode (..))
 import System.FilePath (isAbsolute, takeDirectory, takeExtension, (</>))
-import System.IO (IOMode (ReadMode), withBinaryFile)
+import System.IO (Handle, IOMode (ReadMode), hClose, withBinaryFile)
 import System.Posix.Files (removeLink, setFileMode)
+import System.Posix.IO (OpenFileFlags (..), OpenMode (ReadOnly, ReadWrite), closeFd, defaultFileFlags, fdToHandle, openFd)
 import System.Process (proc)
 import System.Process.ByteString (readCreateProcessWithExitCode)
+import System.Timeout (timeout)
 import Text.Printf (printf)
 
 import Salmon.Actions.UpDown (CheckResult (..))
@@ -205,7 +229,28 @@ data Source
     = FromImage Image
     | -- | a TCP port of the laptop's loopback
       LocalPort Int
+    | FromSession SessionPort
     deriving (Eq, Show)
+
+{- | A port in the container of an agents-exe session, until a moment. What is
+in it was asked when the page was opened ("SreBox.TunnelDesk"): a container
+that was stopped and started has another network.
+-}
+data SessionPort
+    = SessionPort
+    { session_id :: Text
+    , session_container :: Text
+    -- ^ podman's whole id of it, not the name, which its successor gets
+    , session_network :: FilePath
+    -- ^ podman's path of its network namespace
+    , session_port :: Int
+    -- ^ HTTP, on the container's loopback
+    , session_until :: UTCTime
+    }
+    deriving (Eq, Show, Generic)
+
+instance FromJSON SessionPort where parseJSON = Aeson.genericParseJSON (options 8)
+instance ToJSON SessionPort where toJSON = Aeson.genericToJSON (options 8)
 
 data Image
     = Image
@@ -241,16 +286,19 @@ instance ToJSON Experiment where
             , case e.exp_source of
                 FromImage i -> "image" .= i
                 LocalPort p -> "local_port" .= p
+                FromSession s -> "session" .= s
             ]
 
 instance FromJSON Experiment where
     parseJSON = Aeson.withObject "experiment" $ \o -> do
         fromImage <- o .:? "image"
         fromPort <- o .:? "local_port"
-        source <- case (fromImage, fromPort) of
-            (Just i, Nothing) -> pure (FromImage i)
-            (Nothing, Just p) -> pure (LocalPort p)
-            _ -> fail "an experiment is either an \"image\" or a \"local_port\""
+        fromSession <- o .:? "session"
+        source <- case (fromImage, fromPort, fromSession) of
+            (Just i, Nothing, Nothing) -> pure (FromImage i)
+            (Nothing, Just p, Nothing) -> pure (LocalPort p)
+            (Nothing, Nothing, Just s) -> pure (FromSession s)
+            _ -> fail "an experiment is either an \"image\", a \"local_port\" or a \"session\""
         Experiment <$> o .: "name" <*> (access <$> o .: "public") <*> pure source <*> o .: "slot"
       where
         access isPublic = if isPublic then Public else SignedIn
@@ -296,9 +344,17 @@ experimentProblems l e =
                     <> ["the memory limit \"" <> i.image_memory <> "\" is not like 512m or 2g" | not (memoryOk i.image_memory)]
                     <> ["the environment file's path is not absolute, or has a space in it" | Just p <- [i.image_env_file], not (isAbsolute p) || any Char.isSpace p]
                     <> Quadlet.containerProblems (experimentContainer l e i)
+            FromSession s ->
+                [tshow s.session_port <> " is not a port" | not (portOk s.session_port)]
+                    <> ["the page of a session is never without the sign-in" | e.exp_access /= SignedIn]
+                    <> ["the session \"" <> s.session_id <> "\" is not letters, digits and dashes" | not (plain 64 (\c -> Char.isAsciiUpper c || Char.isAsciiLower c || isDigit c || c == '-') s.session_id)]
+                    <> ["\"" <> s.session_container <> "\" is not podman's id of a container" | Text.length s.session_container /= 64 || not (plain 64 (\c -> isDigit c || c `elem` ['a' .. 'f']) s.session_container)]
+                    <> ["the container has no network of its own to join" | not (isAbsolute s.session_network) || any (\c -> Char.isSpace c || Char.isControl c || c `elem` (",:" :: String)) s.session_network]
         ]
   where
     portOk p = p >= 1 && p <= 65535
+    isDigit c = Char.isDigit c && Char.isAscii c
+    plain most ok t = not (Text.null t) && Text.length t <= most && Text.all ok t
     memoryOk m = case Text.unsnoc m of
         Just (n, u) -> u `elem` ("mg" :: String) && not (Text.null n) && Text.length n <= 6 && Text.all Char.isDigit n && Text.any (/= '0') n
         Nothing -> False
@@ -400,11 +456,78 @@ namePath l e = namesDir l </> Text.unpack (host l e)
 attachmentPath l e = l.laptop_quadlet_dir </> Text.unpack (gatewayName l) <> ".container.d" </> Text.unpack e.exp_name <> ".conf"
 socketPath l e = portsDir l </> Text.unpack e.exp_name <> ".sock"
 
+-- | What only a 'FromSession' has: the directory its socket is alone in, the
+-- socket, and the helper's configuration.
+pageDir, pageSocket, helperPath :: Laptop -> Experiment -> FilePath
+pageDir l e = portsDir l </> Text.unpack e.exp_name
+pageSocket l e = pageDir l e </> "page.sock"
+helperPath l e = l.laptop_state_dir </> "helpers" </> Text.unpack e.exp_name <> ".conf"
+
 -- | Every experiment of this laptop, in the order of names.
 published :: Laptop -> IO [Experiment]
 published l = do
     files <- either (const [] :: IOException -> [FilePath]) id <$> try (listDirectory (recordsDir l))
     rights <$> mapM (Aeson.eitherDecodeFileStrict . (recordsDir l </>)) (sort (filter ((== ".json") . takeExtension) files))
+
+-------------------------------------------------------------------------------
+-- on the laptop
+
+{- | Does the gateway have this name by now? It takes a new configuration a
+moment after it was told to, and goes on with the one before when it cannot.
+Asked on its own loopback, as the kit does; what the experiment itself says
+does not matter, nor that it is slow. An image without curl is taken at its word.
+-}
+gatewayAnswersFor :: Laptop -> Experiment -> IO Bool
+gatewayAnswersFor l e = do
+    (_, out, _) <- quietly "podman" ["exec", gatewayName l, "sh", "-c", "curl -s -m 5 -H \"Host: $1\" \"http://$2/\" | head -c 600", "sh", host l e, gatewayListen l]
+    pure (not (nothingHere l `Text.isInfixOf` out))
+
+-- | What the gateway says of a name it does not have.
+nothingHere :: Laptop -> Text
+nothingHere l = "The laptop " <> l.laptop_name <> " publishes nothing under this name."
+
+{- | The laptop's file, and the user's home for what it leaves out. 'Left' is a
+sentence.
+-}
+readLaptop :: FilePath -> FilePath -> IO (Either String Laptop)
+readLaptop home path = do
+    there <- doesFileExist path
+    if not there
+        then pure (Left (path <> " is not there: it is what `salmon-sites laptop-file` prints on the server"))
+        else do
+            read' <- laptopFromFile home <$> LByteString.readFile path
+            pure $ case read' of
+                Left e -> Left (path <> ": " <> e)
+                Right l -> case laptopProblems l of
+                    [] -> Right l
+                    ps -> Left (path <> ": " <> Text.unpack (Text.intercalate "; " ps))
+
+{- | One command at a time: two would give one part of the networks twice. With
+a number of seconds, 'Nothing' is that somebody else had it all that time.
+-}
+lockLaptop :: Laptop -> Maybe Int -> IO a -> IO (Maybe a)
+lockLaptop l patience act = do
+    createDirectoryIfMissing True l.laptop_state_dir
+    setFileMode l.laptop_state_dir 0o700
+    go (fmap (* 10) patience)
+  where
+    go left =
+        tryLockFile (l.laptop_state_dir </> "lock") >>= \got -> case got of
+            Just h -> Just <$> act `finally` hClose h
+            Nothing
+                | left == Just 0 -> pure Nothing
+                | otherwise -> threadDelay 100000 >> go (fmap (subtract 1) left)
+
+{- | The file, made if missing, locked until the handle is closed or the
+process ends, however it ends. 'Nothing' when another process has it. It is
+closed on exec: podman leaves helpers running, which would inherit the lock
+and hold it for as long as they live.
+-}
+tryLockFile :: FilePath -> IO (Maybe Handle)
+tryLockFile path = do
+    h <- fdToHandle =<< openFd path ReadWrite defaultFileFlags{creat = Just 0o600, cloexec = True}
+    got <- hTryLock h ExclusiveLock
+    if got then pure (Just h) else Nothing <$ hClose h
 
 -------------------------------------------------------------------------------
 -- the gateway
@@ -487,7 +610,7 @@ renderGateway l =
         , "        listen " <> gatewayListen l <> " default_server;"
         , "        server_name _;"
         , "        default_type text/html;"
-        , "        return 404 \"<!DOCTYPE html><title>No such experiment</title><h1>No such experiment</h1><p>The laptop " <> l.laptop_name <> " publishes nothing under this name.</p>\";"
+        , "        return 404 \"<!DOCTYPE html><title>No such experiment</title><h1>No such experiment</h1><p>" <> nothingHere l <> "</p>\";"
         , "    }"
         , ""
         , "    server {"
@@ -539,6 +662,7 @@ renderRoute l e =
     upstream = case e.exp_source of
         FromImage i -> (addresses l e.exp_slot).net_experiment <> ":" <> tshow i.image_port
         LocalPort _ -> "unix:" <> Text.pack (guestPorts </> Text.unpack e.exp_name <> ".sock")
+        FromSession _ -> "unix:" <> Text.pack (guestPorts </> Text.unpack e.exp_name </> "page.sock")
 
 {- | The gateway's quadlet has one more network when it next starts. The
 network is made there if something (@podman network prune@) took it away: the
@@ -594,6 +718,90 @@ experimentContainer l e i =
             }
   where
     a = addresses l e.exp_slot
+
+-------------------------------------------------------------------------------
+-- a session's port
+
+{- | The helper's whole configuration: bytes from a socket to one port of the
+session's loopback. @user root@ is the container's, which outside is the
+account that runs podman: nginx must not try to become another.
+-}
+renderHelper :: Int -> Text
+renderHelper port =
+    Text.unlines
+        [ "# written by salmon (SreBox.Experiments); edits are overwritten"
+        , "daemon off;"
+        , "user root;"
+        , "worker_processes 1;"
+        , "pid /tmp/nginx.pid;"
+        , "error_log stderr error;"
+        , "events {"
+        , "    worker_connections 1024;"
+        , "}"
+        , "stream {"
+        , "    server {"
+        , "        listen unix:/run/page/page.sock;"
+        , "        proxy_connect_timeout 2s;"
+        , "        proxy_timeout 1h;"
+        , "        proxy_pass 127.0.0.1:" <> tshow port <> ";"
+        , "    }"
+        , "}"
+        ]
+
+{- | @podman run@ of the helper, which podman ends by itself after that many
+seconds. The network is joined by its path: shared by the container's name,
+podman would refuse to remove that container while the helper is there. Not
+with the gateway's @--userns keep-id@: podman writes a setting of the network
+it joins, and may not from another user namespace.
+-}
+helperArgs :: Laptop -> Experiment -> SessionPort -> Int -> [Text]
+helperArgs l e s seconds =
+    ["run", "--detach", "--name=" <> unitName l e.exp_name]
+        <> ["--label=" <> k <> "=" <> v | (k, v) <- helperLabels l e s]
+        <> [ "--network=ns:" <> Text.pack s.session_network
+           , "--user=0:0"
+           , "--cap-drop=all"
+           , "--security-opt=no-new-privileges"
+           , "--read-only"
+           , "--pull=never"
+           , "--memory=64m"
+           , "--pids-limit=16"
+           , "--timeout=" <> tshow seconds
+           , "--volume=" <> Text.pack (helperPath l e) <> ":/etc/salmon/nginx.conf:ro"
+           , "--volume=" <> Text.pack (pageDir l e) <> ":/run/page"
+           , l.laptop_gateway_image
+           , "nginx"
+           , "-c"
+           , "/etc/salmon/nginx.conf"
+           ]
+
+-- | Whose the helper is, and for which container and port.
+helperLabels :: Laptop -> Experiment -> SessionPort -> [(Text, Text)]
+helperLabels l e s = [("salmon.experiment", unitName l e.exp_name), ("salmon.session-port", s.session_container <> ":" <> tshow s.session_port)]
+
+data Answer = Answers | NotHttp | NoAnswer
+    deriving (Eq, Show)
+
+{- | Ask the page through its socket, as the gateway will. The helper always
+takes the connection, and ends it when nobody listens behind it: a connection
+that stays open without a word is a slow app. By the directory's descriptor:
+the path itself may be longer than a socket's may be.
+-}
+askPage :: FilePath -> Text -> IO Answer
+askPage dir name =
+    either (const NoAnswer :: IOException -> Answer) id <$> try (bracket (openFd dir ReadOnly defaultFileFlags{directory = True, cloexec = True}) closeFd ask)
+  where
+    ask fd = bracket (Socket.socket Socket.AF_UNIX Socket.Stream Socket.defaultProtocol) Socket.close $ \s -> do
+        Socket.withFdSocket s Socket.setCloseOnExecIfNeeded
+        Socket.connect s (Socket.SockAddrUnix ("/proc/self/fd/" <> show fd <> "/page.sock"))
+        Socket.sendAll s ("GET / HTTP/1.1\r\nHost: " <> Text.encodeUtf8 name <> "\r\nUser-Agent: salmon-desk\r\nConnection: close\r\n\r\n")
+        said <- timeout 3000000 (Socket.recv s 5)
+        pure $ case said of
+            Nothing -> Answers
+            Just b
+                | ByteString.null b -> NoAnswer
+                | b `C8.isPrefixOf` "HTTP/" -> Answers
+                | otherwise -> NotHttp
 
 -------------------------------------------------------------------------------
 -- nodes
@@ -687,6 +895,7 @@ experimentOpWith r change before l e = case laptopProblems l <> experimentProble
 
     program = case e.exp_source of
         LocalPort p -> localPort p `inject` record
+        FromSession s -> helper s `inject` record
         FromImage i ->
             let c = change (experimentContainer l e i)
                 ours = networkOp e.exp_name (unitName l e.exp_name) (internalNetworkArgs l e) (addresses l e.exp_slot).net_inside
@@ -823,6 +1032,71 @@ experimentOpWith r change before l e = case laptopProblems l <> experimentProble
                 , Text.unlines ["[Unit]", "Description=experiment " <> e.exp_name <> " to port " <> tshow p <> " (salmon)", "", "[Service]", "ExecStart=/usr/lib/systemd/systemd-socket-proxyd --exit-idle-time=60s 127.0.0.1:" <> tshow p]
                 )
             ]
+
+    -- a page is for a while and in a hurry: what must be there is asked for,
+    -- and an app that does not answer is a failure
+    helper :: SessionPort -> Op
+    helper s =
+        op "experiment-helper" nodeps $ \a ->
+            a
+                { help = "a helper leads from the gateway to port " <> tshow s.session_port <> " of the session " <> s.session_id
+                , notes = [Text.unwords (filter (not . ("--timeout=" `Text.isPrefixOf`)) (helperArgs l e s 0)), "until " <> tshow s.session_until, renderHelper s.session_port]
+                , ref = mkRef "experiment-helper" name
+                , check = do
+                    found <- helperIs
+                    written <- sameContents (helperPath l e) (renderHelper s.session_port)
+                    pure (if written && found == Just (True, Map.fromList (helperLabels l e s)) then Success else Failure "the helper is not running")
+                , up = do
+                    joined <- gatewayNetworks
+                    unless (isJust joined) $ refuse "the gateway of this laptop does not run: salmon-publish laptop up"
+                    removeHelper True
+                    now <- getCurrentTime
+                    let seconds = ceiling (diffUTCTime s.session_until now) :: Int
+                    when (seconds <= 0) $ refuse "its time is over"
+                    createDirectoryIfMissing True (pageDir l e)
+                    setFileMode (pageDir l e) 0o700
+                    removeIfThere (pageSocket l e)
+                    writePrivately (helperPath l e) (Text.encodeUtf8 (renderHelper s.session_port))
+                    -- who opened the page ends it first
+                    podman (helperArgs l e s (seconds + 60))
+                    wait (40 :: Int)
+                , down = do
+                    removeHelper False
+                    mapM_ removeIfThere [pageSocket l e, helperPath l e]
+                    void (try (removeDirectory (pageDir l e)) :: IO (Either IOException ()))
+                }
+      where
+        name = unitName l e.exp_name
+        refuse why = throwIO (userError (Text.unpack why))
+        nothing = "nothing answers on port " <> tshow s.session_port <> " of the container: start the app first, in the background, listening on 127.0.0.1:" <> tshow s.session_port
+        wait n =
+            askPage (pageDir l e) (host l e) >>= \answer -> case answer of
+                Answers -> pure ()
+                NotHttp -> refuse ("what listens on port " <> tshow s.session_port <> " of the container does not speak HTTP")
+                NoAnswer
+                    | n <= 0 -> refuse nothing
+                    | otherwise -> threadDelay 250000 >> wait (n - 1)
+
+        -- does it run, and its labels of ours
+        helperIs :: IO (Maybe (Bool, Map.Map Text Text))
+        helperIs = do
+            (code, out, err) <- quietly "podman" ["container", "inspect", "--format={{.State.Running}} {{json .Config.Labels}}", name]
+            case (code, Text.breakOn " " (Text.strip out)) of
+                (ExitSuccess, (running, labels)) ->
+                    pure (Just (running == "true", maybe Map.empty (Map.filterWithKey (\k _ -> "salmon." `Text.isPrefixOf` k)) (Aeson.decodeStrict (Text.encodeUtf8 labels))))
+                _
+                    | "no such container" `Text.isInfixOf` Text.toLower err -> pure Nothing
+                    | otherwise -> throwIO (userError ("podman did not say whether " <> Text.unpack name <> " is there: " <> Text.unpack (Text.strip err)))
+
+        -- by label: a container of that name may be somebody else's
+        removeHelper strict = do
+            found <- helperIs
+            case found of
+                Nothing -> pure ()
+                Just (_, labels)
+                    | Map.lookup "salmon.experiment" labels == Just name -> podman ["rm", "--force", "--time=2", name]
+                    | strict -> refuse ("the container " <> name <> " is there and was not made for this page")
+                    | otherwise -> pure ()
 
     -- a gateway that is not running reads its files when it starts
     reloadGateway = do

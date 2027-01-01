@@ -6,6 +6,10 @@
   as its own user with its database, reached from outside with a password and TLS. Host key and password are made by the machine when it
   first starts. The disk is made once and never written again. Run in qemu only, for minutes. `SreBox.MinimalImage` exports `sha256Text`
   and `sha256File`.
+* `SreBox.TunnelDesk` (new): the life of a page that shows an agents-exe session's app. `SreBox.Experiments` has a third source for
+  it, `FromSession`, a port in a container's network: **a total match on `Source` needs one more case**. Images and local ports render
+  as before. `readLaptop`, `lockLaptop`, `tryLockFile` and `writePrivately` (new there) were `salmon-publish`'s. New dependency:
+  `network`, which `salmon-ops` already had.
 * `SreBox.MinimalImage.plainImage` (new): an image of `salmon-init`, a configuration for it and programs, which nothing limits.
   The other images are made of the same files as before. `DiskParts` and `diskOf`, what all of them are made with, are exported.
 * `SreBox.WireGuardMesh`, `SreBox.WireGuardVpn.serverVpn`: under `run serve` an interface that was re-created gets its private key and

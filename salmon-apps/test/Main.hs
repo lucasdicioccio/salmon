@@ -12,6 +12,7 @@ import qualified Test.ControlPlanePatroniSpec as ControlPlanePatroniSpec
 import qualified Test.ControlPlaneSpec as ControlPlaneSpec
 import qualified Test.ControlPlaneTerraformSpec as ControlPlaneTerraformSpec
 import qualified Test.DatabaseWorkerSpec as DatabaseWorkerSpec
+import qualified Test.DeskSpec as DeskSpec
 import qualified Test.DevHostSpec as DevHostSpec
 import qualified Test.SmallMachineNetworkSpec as SmallMachineNetworkSpec
 import qualified Test.ThrowawayVmsAppSpec as ThrowawayVmsAppSpec
@@ -50,6 +51,7 @@ main =
             , ControlPlanePatroniEtcdSpec.tests
             , ControlPlaneTerraformSpec.tests
             , DatabaseWorkerSpec.tests
+            , DeskSpec.tests
             , DevHostSpec.tests
             , ThrowawayVmsAppSpec.tests
             , Arm64BuildSpec.tests

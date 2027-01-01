@@ -12757,6 +12757,46 @@ directory, so no ACME order), two laptops' halves on one laptop, 24 experiments 
 internet between the two; a browser (the `Sec-Fetch-*` headers were sent by curl); more than 24 experiments; websockets
 end to end. `run down` on the server leaves the WireGuard interface (without peers) and the empty chain, as it did the interface before.
 
+## `SreBox.TunnelDesk` and `salmon-desk`: an agents-exe session shows its app (card `419b5d15`)
+
+User guide: `resources/salmon-apps.md`, "salmon-desk". Design and the tries behind it: `specs/tunnel-desk.md`. This is step 2, a
+laptop; agents-exe on the hub's own machine is step 3, and `SreBox.AgentsExe` does not know the tool yet (step 4).
+
+**Two halves.** `SreBox.Experiments` has the page as a declaration: `FromSession`, whose one new node (`experiment-helper`) is an nginx
+in the session's network that leads from a unix socket to the port. Record, route, name and reload are those of any experiment, so
+`salmon-publish list` and `remove` know a page. `SreBox.TunnelDesk` has its life: whose container, the limits, the address, the end.
+The binary has no `config`; its `run` is the word agents-exe starts a tool with.
+
+- **`FromSession` refuses `Public`** in `experimentProblems`, below everything a tool or a file can say.
+- **By path, without `--userns keep-id`.** `--network container:NAME` makes podman refuse to remove the session's container; keep-id
+  makes the helper not start (`ping_group_range`). Uid 0 without a capability is the same account outside. The path is asked for at each
+  `openPage`: a container stopped and started has another, and `ending` takes that for "gone".
+- **Proof before a removal**: the helper carries `salmon.experiment=UNIT`, and a container of its name without that label is refused
+  on the way up and left on the way down. The session's container has to carry `agents-exe.session` with the owner agents-exe names.
+- **The helper always accepts** the gateway's connection and ends it when nobody listens behind. So "does it answer" is asked with a
+  request: an end without a word is no, silence for three seconds is a slow app and yes, words that are not HTTP are refused.
+- **A lock per page** (`desk/NAME.lock`), held by the process that shows it, closed on exec (podman's `conmon` outlives `show` and would
+  hold it). Everything that changes something also holds `salmon-publish`'s lock, so a file is never removed under somebody who
+  opens it. GHC refuses a second handle on a file its own process has open for writing: never ask for a lock you hold.
+- **The address is told once the gateway has it** (`gatewayAnswersFor`). nginx takes a new configuration some moments after
+  the signal, and keeps the one before when it cannot; the first run of the test got a 404 under an address just given.
+- **Opening is not interrupted**: a signal is remembered and looked at once the page is up. It takes ten seconds at most when nothing
+  answers; the tool declares 90 to start (two others may be before it) and 20 to stop.
+- **The record is compared whole** before `closePage` removes anything: removed by the operator and opened again meanwhile, it is another page.
+- **podman not answering ends nothing** (`Looked`, `Nothing`); only its "no such container" does. A container being saved is `paused`.
+- `--timeout` of the helper is the time left plus a minute, and not in `notes`: it changes with each pass.
+- **The session is the container's owner**, not the caller: a helper agent that shares the container has the caller's page and address.
+- The settings file can lower the decided limits and not raise them (`deskProblems`).
+- From inside the container: no file, mount, variable or listening port. `/proc/net/unix` lists a socket `/run/page/page.sock`,
+  the helper's own path, because unix sockets are listed per network; there is no such file there, so nothing to connect to.
+
+**Run (2027-01-01).** `Test.TunnelDeskSpec` (Layer 0) and `Test.DeskSpec` in `salmon-apps` (Layer 2, in the default suite; it needs podman
+with `nginx:alpine` and `alpine:3`, and a user systemd): the real program and gateway, containers made as agents-exe makes them, a
+stand-in for its socket and a sleeping image in the kit's place. That suite's runtime is not threaded: `waitForProcess` there stops the stand-in
+too, hence `finished`. Each protection was removed once to see a test fail; the lock closed on exec, the sweep's look at the lock, the
+helper's label, the clean-up after a refusal and the comparison of the record are caught by `Test.DeskSpec` alone.
+**Not run**: a real agents-exe with this program (step 1 tried a sketch of it with one), a model, the tunnel, the sign-in, WebSockets, hours, SELinux.
+
 ## `SreBox.Recipes`: what a document alone can declare (card `c96051bd`)
 
 User guide: `resources/salmon-apps.md`, "What a machine runs from a document alone". The nodes and the format are in
