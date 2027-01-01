@@ -178,6 +178,7 @@
   plan made with `--only` alone can still be forced, and `run up` is unchanged. `PlanRun.followable` is new.
 * `Salmon.Actions.PlanRun`, `Query.resolveOnly` (new). Breaking for code that builds or matches these: `Query.Plan` gained `planOnly`
   (and lost its `Generic` instance), `CommandLine.QueryCommand` a `QueryPlanOnly`.
+* Builds with GHC 9.12.5 and 9.14.2 too (`base <4.23`). 9.10.3 stays the compiler it is made with.
 
 ## 0.5.0.0 -- 2026-12-13
 

@@ -12,7 +12,7 @@ maintainer:         lucas@dicioccio.fr
 copyright:          2022-2026 Lucas DiCioccio
 category:           Development
 build-type:         Simple
-tested-with:        GHC == 9.10.3
+tested-with:        GHC == 9.10.3 || == 9.12.5 || == 9.14.2
 extra-doc-files:    CHANGELOG.md
 extra-source-files: test/fixtures/*.txt
                     test/mail/Containerfile
@@ -79,7 +79,7 @@ library
                     Report.Nmap
                     Report.Stun
 
-    build-depends:    base >=4.16.3.0 && <4.22
+    build-depends:    base >=4.16.3.0 && <4.23
                     , aeson >=2.2.5.1 && <2.4
                     , async ^>=2.2.6
                     , brick ^>=3.0
@@ -114,7 +114,7 @@ library
 
 executable salmon-toy-qemu-pg-ha
     main-is:          QemuPgHaToyApp.hs
-    build-depends:    base >=4.16.3.0 && <4.22
+    build-depends:    base >=4.16.3.0 && <4.23
                     , salmon-apps
     hs-source-dirs:   app
     ghc-options:      -threaded
@@ -122,7 +122,7 @@ executable salmon-toy-qemu-pg-ha
 
 executable salmon-patroni-rootfs
     main-is:          PatroniRootfsApp.hs
-    build-depends:    base >=4.16.3.0 && <4.22
+    build-depends:    base >=4.16.3.0 && <4.23
                     , salmon-apps
     hs-source-dirs:   app
     ghc-options:      -threaded
@@ -130,7 +130,7 @@ executable salmon-patroni-rootfs
 
 executable salmon-dev-host
     main-is:          DevHostApp.hs
-    build-depends:    base >=4.16.3.0 && <4.22
+    build-depends:    base >=4.16.3.0 && <4.23
                     , salmon-apps
     hs-source-dirs:   app
     ghc-options:      -threaded
@@ -138,7 +138,7 @@ executable salmon-dev-host
 
 executable salmon-arm64-build
     main-is:          Arm64BuildApp.hs
-    build-depends:    base >=4.16.3.0 && <4.22
+    build-depends:    base >=4.16.3.0 && <4.23
                     , salmon-apps
     hs-source-dirs:   app
     ghc-options:      -threaded
@@ -146,7 +146,7 @@ executable salmon-arm64-build
 
 executable salmon-microdns-zone
     main-is:          MicrodnsZoneApp.hs
-    build-depends:    base >=4.16.3.0 && <4.22
+    build-depends:    base >=4.16.3.0 && <4.23
                     , salmon-apps
     hs-source-dirs:   app
     ghc-options:      -threaded
@@ -154,7 +154,7 @@ executable salmon-microdns-zone
 
 executable salmon-mail-sending
     main-is:          MailSendingApp.hs
-    build-depends:    base >=4.16.3.0 && <4.22
+    build-depends:    base >=4.16.3.0 && <4.23
                     , salmon-apps
     hs-source-dirs:   app
     ghc-options:      -threaded
@@ -162,7 +162,7 @@ executable salmon-mail-sending
 
 executable salmon-mail-server
     main-is:          MailServerApp.hs
-    build-depends:    base >=4.16.3.0 && <4.22
+    build-depends:    base >=4.16.3.0 && <4.23
                     , salmon-apps
     hs-source-dirs:   app
     ghc-options:      -threaded
@@ -170,7 +170,7 @@ executable salmon-mail-server
 
 executable salmon-throwaway-vms
     main-is:          ThrowawayVmsApp.hs
-    build-depends:    base >=4.16.3.0 && <4.22
+    build-depends:    base >=4.16.3.0 && <4.23
                     , salmon-apps
     hs-source-dirs:   app
     ghc-options:      -threaded
@@ -178,7 +178,7 @@ executable salmon-throwaway-vms
 
 executable salmon-openbao
     main-is:          OpenBaoApp.hs
-    build-depends:    base >=4.16.3.0 && <4.22
+    build-depends:    base >=4.16.3.0 && <4.23
                     , salmon-apps
     hs-source-dirs:   app
     ghc-options:      -threaded
@@ -186,7 +186,7 @@ executable salmon-openbao
 
 executable salmon-llm
     main-is:          LlmServerApp.hs
-    build-depends:    base >=4.16.3.0 && <4.22
+    build-depends:    base >=4.16.3.0 && <4.23
                     , salmon-apps
     hs-source-dirs:   app
     ghc-options:      -threaded
@@ -194,7 +194,7 @@ executable salmon-llm
 
 executable salmon-database-worker
     main-is:          DatabaseWorkerApp.hs
-    build-depends:    base >=4.16.3.0 && <4.22
+    build-depends:    base >=4.16.3.0 && <4.23
                     , salmon-apps
     hs-source-dirs:   app
     ghc-options:      -threaded
@@ -202,7 +202,7 @@ executable salmon-database-worker
 
 executable salmon-publish
     main-is:          PublishApp.hs
-    build-depends:    base >=4.16.3.0 && <4.22
+    build-depends:    base >=4.16.3.0 && <4.23
                     , salmon-apps
     hs-source-dirs:   app
     ghc-options:      -threaded
@@ -210,7 +210,7 @@ executable salmon-publish
 
 executable salmon-guest-fixtures
     main-is:          GuestFixturesApp.hs
-    build-depends:    base >=4.16.3.0 && <4.22
+    build-depends:    base >=4.16.3.0 && <4.23
                     , salmon-apps
     hs-source-dirs:   app
     ghc-options:      -threaded
@@ -218,7 +218,7 @@ executable salmon-guest-fixtures
 
 executable salmon-minimal-image
     main-is:          MinimalImageApp.hs
-    build-depends:    base >=4.16.3.0 && <4.22
+    build-depends:    base >=4.16.3.0 && <4.23
                     , salmon-apps
     hs-source-dirs:   app
     ghc-options:      -threaded
@@ -228,7 +228,7 @@ executable salmon-minimal-image
 -- statically for an image; and `config network` on any Linux machine.
 executable salmon-machine
     main-is:          SmallMachineApp.hs
-    build-depends:    base >=4.16.3.0 && <4.22
+    build-depends:    base >=4.16.3.0 && <4.23
                     , salmon-ops-recipes ^>=0.5.0.0
     hs-source-dirs:   app
     ghc-options:      -threaded
@@ -236,7 +236,7 @@ executable salmon-machine
 
 executable salmon-pgpair
     main-is:          PgPairApp.hs
-    build-depends:    base >=4.16.3.0 && <4.22
+    build-depends:    base >=4.16.3.0 && <4.23
                     , salmon-apps
     hs-source-dirs:   app
     -- every salmon binary can end up running the concurrent driver (`run
@@ -246,7 +246,7 @@ executable salmon-pgpair
 
 executable salmon-control-plane
     main-is:          ControlPlaneApp.hs
-    build-depends:    base >=4.16.3.0 && <4.22
+    build-depends:    base >=4.16.3.0 && <4.23
                     , salmon-apps
     hs-source-dirs:   app
     -- see salmon-pgpair
@@ -261,7 +261,7 @@ executable salmon-migrator
 
     -- LANGUAGE extensions used by modules in this package.
     -- other-extensions:
-    build-depends:    base >=4.16.3.0 && <4.22
+    build-depends:    base >=4.16.3.0 && <4.23
                     , salmon-apps
     hs-source-dirs:   app
     -- every salmon binary can end up running the concurrent driver (`run
@@ -272,7 +272,7 @@ executable salmon-migrator
 executable salmon-init-locally
     main-is:          InitializerApp.hs
 
-    build-depends:    base >=4.16.3.0 && <4.22
+    build-depends:    base >=4.16.3.0 && <4.23
                     , salmon-apps
     hs-source-dirs:   app
     -- every salmon binary can end up running the concurrent driver (`run
@@ -283,7 +283,7 @@ executable salmon-init-locally
 executable salmon-pg-backup
     main-is:          PgBackupApp.hs
 
-    build-depends:    base >=4.16.3.0 && <4.22
+    build-depends:    base >=4.16.3.0 && <4.23
                     , salmon-apps
     hs-source-dirs:   app
     ghc-options:      -threaded
@@ -292,7 +292,7 @@ executable salmon-pg-backup
 executable salmon-pgvector-demo
     main-is:          PgVectorDemoApp.hs
 
-    build-depends:    base >=4.16.3.0 && <4.22
+    build-depends:    base >=4.16.3.0 && <4.23
                     , salmon-apps
     hs-source-dirs:   app
     ghc-options:      -threaded
@@ -301,7 +301,7 @@ executable salmon-pgvector-demo
 executable salmon-fleet
     main-is:          FleetApp.hs
 
-    build-depends:    base >=4.16.3.0 && <4.22
+    build-depends:    base >=4.16.3.0 && <4.23
                     , salmon-apps
     hs-source-dirs:   app
     ghc-options:      -threaded
@@ -309,7 +309,7 @@ executable salmon-fleet
 
 executable salmon-toy-clickhouse
     main-is:          ClickHouseToyApp.hs
-    build-depends:    base >=4.16.3.0 && <4.22
+    build-depends:    base >=4.16.3.0 && <4.23
                     , salmon-apps
     hs-source-dirs:   app
     ghc-options:      -threaded
@@ -318,7 +318,7 @@ executable salmon-toy-clickhouse
 executable salmon-gcp-toy
     main-is:          GcpToyApp.hs
 
-    build-depends:    base >=4.16.3.0 && <4.22
+    build-depends:    base >=4.16.3.0 && <4.23
                     , salmon-apps
     hs-source-dirs:   app
     ghc-options:      -threaded
@@ -327,7 +327,7 @@ executable salmon-gcp-toy
 executable salmon-cloudrun
     main-is:          CloudrunApp.hs
 
-    build-depends:    base >=4.16.3.0 && <4.22
+    build-depends:    base >=4.16.3.0 && <4.23
                     , salmon-apps
     hs-source-dirs:   app
     ghc-options:      -threaded
@@ -336,7 +336,7 @@ executable salmon-cloudrun
 executable salmon-gpu-train
     main-is:          GpuTrainApp.hs
 
-    build-depends:    base >=4.16.3.0 && <4.22
+    build-depends:    base >=4.16.3.0 && <4.23
                     , salmon-apps
     hs-source-dirs:   app
     ghc-options:      -threaded
@@ -345,7 +345,7 @@ executable salmon-gpu-train
 executable salmon-buckette-gate
     main-is:          BucketteGateApp.hs
 
-    build-depends:    base >=4.16.3.0 && <4.22
+    build-depends:    base >=4.16.3.0 && <4.23
                     , salmon-apps
     hs-source-dirs:   app
     ghc-options:      -threaded
@@ -354,7 +354,7 @@ executable salmon-buckette-gate
 executable salmon-tui
     main-is:          TuiApp.hs
 
-    build-depends:    base >=4.16.3.0 && <4.22
+    build-depends:    base >=4.16.3.0 && <4.23
                     , salmon-apps
     hs-source-dirs:   app
     -- the stream is followed on its own thread while brick owns the terminal
@@ -398,7 +398,7 @@ test-suite salmon-apps-test
                     , Test.ReportInboundSpec
                     , Test.ReportSpec
                     , Test.SmallMachineNetworkSpec
-    build-depends:    base >=4.16.3.0 && <4.22
+    build-depends:    base >=4.16.3.0 && <4.23
                     , QuickCheck >=2.18.0.0 && <2.20
                     , aeson >=2.2.5.1 && <2.4
                     , bytestring ^>=0.12.2.0
@@ -434,7 +434,7 @@ test-suite salmon-apps-test
 
 executable salmon-report
     main-is:          ReportApp.hs
-    build-depends:    base >=4.16.3.0 && <4.22
+    build-depends:    base >=4.16.3.0 && <4.23
                     , salmon-apps
     hs-source-dirs:   app
     ghc-options:      -threaded
@@ -443,7 +443,7 @@ executable salmon-report
 executable salmon-docs-sync
     main-is:          DocsSyncApp.hs
 
-    build-depends:    base >=4.16.3.0 && <4.22
+    build-depends:    base >=4.16.3.0 && <4.23
                     , salmon-apps
     hs-source-dirs:   app
     ghc-options:      -threaded

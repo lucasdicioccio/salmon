@@ -52,6 +52,7 @@
   directive is the one it was.
 * `salmon-database-worker` (new): opens small Postgres databases for programs that ask, gives each a login, and closes them
   (`SreBox.DatabaseService`). The first part of `specs/database-service.md`; not for real data yet.
+* Builds with GHC 9.12.5 and 9.14.2 too (`base <4.23`). 9.10.3 stays the compiler it is made with.
 
 ## 0.5.0.0 -- 2026-12-13
 

@@ -2,6 +2,8 @@ packages: salmon-core salmon-ops salmon-ops-recipes salmon-apps
 
 -- Modules of one package compile in parallel, sharing the --jobs slots between cabal and GHC.
 -- Needs cabal >= 3.12 and GHC >= 9.8; an older one warns and builds as before.
+-- GHC 9.12.5 and 9.14.2 need cabal >= 3.18 for it, and that cabal doesn't do it with 9.10.3:
+-- the wrong pair warns and builds each package's modules one after another.
 -- Turn it off for one build with --no-semaphore.
 semaphore: True
 
