@@ -913,6 +913,10 @@ the most recent converge-stop and the most recent follow report, as
 `replayed`, ...) are a `--json` stream in their own right now — `"stream":
 "follow"` — which is what lets the sink carry them.
 
+A label whose newest document was not taken adds `"refused": [{"label": "web", "sha256": "…", "why": "no signature verifies …",
+"refused": "…"}]`, until the registry has one that is taken, or the one in force again. `last.follow` does not do for this: the round that
+refuses a document ends with a `backoff`. `salmon-fleet status` shows `refused`, and the reasons on standard error.
+
 The sink never touches the loop: it is a reporter watching the loop's
 stream for its triggers and a reader of the world through the same accessor
 `/status` uses, so a write stands no tending machine down. A path or URL that

@@ -777,6 +777,10 @@ elect sw occasion lbl cached inner = case namedBinary localPlatform inner of
                 let trying = fmap trialDigest s.stateTrial == Just self
                 when naming $
                     setStatus sw (\b -> b{binaryState = if trying then BinaryTrial else BinaryRuns, binaryWanted = Nothing, binaryLabel = Just (labelText lbl), binaryDocument = Just doc.docId, binaryWhy = Nothing})
+                -- a newer document of this label that names none: what the one
+                -- before it named is no longer wanted
+                unless naming $
+                    setStatus sw (\b -> if b.binaryState == BinaryKept && b.binaryLabel == Just (labelText lbl) then b{binaryState = BinaryRuns, binaryWanted = Nothing, binaryDocument = Just doc.docId, binaryWhy = Nothing} else b)
                 pure Apply
 
     other n doc s conflicting

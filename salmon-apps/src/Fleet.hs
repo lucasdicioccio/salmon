@@ -136,6 +136,8 @@ main = do
                         else do
                             Text.putStrLn Fleet.renderHeader
                             forM_ rows (Text.putStrLn . Fleet.renderRow)
+                    forM_ [(r, why) | r <- rows, why <- r.rowRefused] $ \(r, why) ->
+                        Text.hPutStrLn stderr ("salmon-fleet: " <> r.rowHost <> ": " <> Text.unwords (Text.words why))
             reportStatusOutcome docs rows rejected label
         Programs dir -> do
             (docs, rejected) <- Fleet.readStatusDir dir
@@ -237,7 +239,7 @@ prettyTable colorOn rows =
             , L.text (show r.rowConverged <> "/" <> show r.rowNodes)
             , L.text (show r.rowErrored)
             , L.text (show (round r.rowAge :: Integer) <> "s")
-            , L.text (if r.rowStale then "STALE" else "")
+            , L.text (intercalate "," (["STALE" | r.rowStale] <> ["REFUSED" | not (null r.rowRefused)]))
             ]
         rendered = Text.pack (L.render (L.table headers (fmap cellsOf rows)))
      in if colorOn then colorizeRows rows rendered else rendered
@@ -251,7 +253,7 @@ labelsCell r
     labelText a = Text.unpack (a.appliedDocLabel <> "=" <> a.appliedDocId <> "@" <> Text.take 12 a.appliedDocDigest)
 
 {- | Paint each data row of the rendered table: red for a stale host, yellow
-for one with errored nodes, untouched otherwise (borders and header
+for one with errored nodes or a refused document, untouched otherwise (borders and header
 included). The table's own shape is what makes this safe without parsing
 it back: 'L.table' puts exactly one top border, one header, one separator,
 then one line per row (none of our cells contain a newline), then one
@@ -268,7 +270,7 @@ colorizeRows rows rendered =
              in if r.rowStale
                     then ansiWrap ansiRed line
                     else
-                        if r.rowErrored > 0
+                        if r.rowErrored > 0 || not (null r.rowRefused)
                             then ansiWrap ansiYellow line
                             else line
         | otherwise = line

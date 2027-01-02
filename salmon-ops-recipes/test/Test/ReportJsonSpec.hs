@@ -571,6 +571,7 @@ sinkDocumentGolden = do
                 , StatusSink.docBinary = Nothing
                 , StatusSink.docCertificates = []
                 , StatusSink.docMachine = Nothing
+                , StatusSink.docRefused = []
                 }
         expectedText = sinkDocumentText
     expected <- case eitherDecode (LText.encodeUtf8 (LText.fromStrict expectedText)) of
@@ -578,6 +579,13 @@ sinkDocumentGolden = do
         Right v -> pure (v :: Value)
     assertEqual "the document" expected (toJSON doc)
     assertEqual "round-trips" (Right doc) (eitherDecode (encode doc))
+    -- the member is there only when a document was refused
+    let refusing = doc{StatusSink.docRefused = [Serve.RefusedDocument "web" "00ff" "no signature" applied]}
+        member v = case v of
+            Object o -> KeyMap.lookup "refused" o
+            _ -> Nothing
+    assertEqual "a refused document" (eitherDecode "[{\"label\":\"web\",\"sha256\":\"00ff\",\"why\":\"no signature\",\"refused\":\"2026-09-24T10:40:00Z\"}]") (maybe (Left "no member") Right (member (toJSON refusing)))
+    assertEqual "round-trips" (Right refusing) (eitherDecode (encode refusing))
     -- the two `last` objects are optional on the way in: an older writer's
     -- document without them still folds
     assertEqual

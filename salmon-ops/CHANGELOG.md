@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+* **A status document says why the newest document of a label was refused** (`refused`, a list of label, `sha256`, `why` and when; left out
+  when there is none), and the sink writes at once when one is. Before, only `last.follow` had it, for a moment, until the same round's
+  `backoff` took its place. `salmon-fleet status` shows `refused` beside `stale`, and `--json` has the reasons; a binary that was not taken
+  counts as well. For who builds on the library: `StatusSink.Document` has `docRefused`, `Serve.Followed` has `followedRefused`,
+  `Fleet.Row` has `rowRefused`, and `Follow.newApplied` gives a `Heard`, which `follower`, `followed` and `appliedDocuments` take.
+* **`--follow-cache`: a power cut no longer brings back an older document.** The file was renamed into place without being synced, so a
+  machine that lost its power seconds after a document, and whose registry was away, started from the one before.
+* **A status document names a followed document only once the loop has declared it.** It was named as soon as it was fetched, for a moment
+  beside the nodes of the one before, all converged: who published to a canary and read its status could go on before the canary had
+  changed. For who builds on the library: `Serve.Followed` has `followedTaken`, and `DocumentTaken` is sent without a journal too.
+* `--follow-switch`: once a newer document of the label names no binary and is applied, the status no longer says that the binary of the
+  one before was `kept`.
+* `RoleSupervisor.roleMainHooked`: a new binary's self-check (`serve-check`) runs with the role's own hooks, as `run serve` does.
 * `Nodes.InitImage.elfIsStatic`, `fileIsStatic` (moved here from the tests): whether a program needs a dynamic loader, which a machine
   under `salmon-init` may not have.
 * Two texts that were out of date: the card of a systemd service (`daemon-reload` and `enable` are done only when needed), and the help of

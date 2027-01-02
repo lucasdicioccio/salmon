@@ -301,7 +301,7 @@ withFollowing root schedule fl labels body = do
         outcome <- try (body driver)
         atomically (writeTChan stdinChan Nothing)
         atomically (writeTChan resultVar outcome)
-    w <- Serve.serveFollowing [] Nothing True serveReporter nodeReporter (parseSpec root) (Configure pure) program (Just (Serve.Followed (atomically (writeTVar fc.fakePoke True)) (readIORef modeVar) (Follow.appliedDocuments appliedVar) (pure Nothing))) producers
+    w <- Serve.serveFollowing [] Nothing True serveReporter nodeReporter (parseSpec root) (Configure pure) program (Just (Serve.Followed (atomically (writeTVar fc.fakePoke True)) (readIORef modeVar) (Follow.appliedDocuments appliedVar) (Follow.documentTaken appliedVar) (Follow.refusedDocuments appliedVar) (pure Nothing))) producers
     outcome <- atomically (readTChan resultVar)
     case outcome of
         Left (ex :: SomeException) -> throwIO ex

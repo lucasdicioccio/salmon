@@ -251,7 +251,7 @@ tests =
 
 status :: Int -> Text -> [Text] -> StatusSink.Document
 status at mode have =
-    StatusSink.Document "h" (posixSecondsToUTCTime (fromIntegral at)) mode [AppliedDocument l (l <> "@1") "00" (posixSecondsToUTCTime 0) | l <- have] Aeson.Null Nothing Nothing Nothing [] Nothing
+    StatusSink.Document "h" (posixSecondsToUTCTime (fromIntegral at)) mode [AppliedDocument l (l <> "@1") "00" (posixSecondsToUTCTime 0) | l <- have] Aeson.Null Nothing Nothing Nothing [] Nothing []
 
 gitReadsLogin :: IO ()
 gitReadsLogin = withSystemTempDirectory "salmon-follow" $ \dir ->

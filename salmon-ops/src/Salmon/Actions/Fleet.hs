@@ -52,7 +52,7 @@ import Data.Time.Clock (NominalDiffTime, UTCTime, diffUTCTime)
 import System.Directory (listDirectory)
 import System.FilePath ((</>))
 
-import Salmon.Actions.Serve (AppliedDocument (..))
+import Salmon.Actions.Serve (AppliedDocument (..), RefusedDocument (..))
 import Salmon.Actions.Serve.StatusSink (Document (..))
 
 -------------------------------------------------------------------------------
@@ -102,6 +102,9 @@ data Row = Row
     -- clock ahead of the reader's
     , rowStale :: !Bool
     , rowFile :: !FilePath
+    , rowRefused :: [Text]
+    -- ^ why the newest document of a label, or the binary that one names, is
+    -- not what this host runs
     }
     deriving (Show, Eq)
 
@@ -131,10 +134,16 @@ rowOf opts now path doc =
         , rowAge = age
         , rowStale = age > opts.optStale
         , rowFile = path
+        , rowRefused =
+            [r.refusedDocLabel <> ": its newest document was refused: " <> r.refusedDocWhy | r <- doc.docRefused]
+                <> [maybe "" (<> ": ") (text "label" b) <> "the binary " <> Text.take 12 wanted <> " was not taken: " <> why | Just (Object b) <- [doc.docBinary], text "state" b == Just "kept", Just wanted <- [text "wanted" b], Just why <- [text "why" b]]
         }
   where
     age = now `diffUTCTime` doc.docWritten
     (converged, errored, total) = nodeCounts doc.docStatus
+    text k b = case KeyMap.lookup k b of
+        Just (String t) -> Just t
+        _ -> Nothing
 
 {- | Converged, errored, total, read off the @status@ object's @nodes@ —
 the same objects @status --json@ prints. Anything that is not that shape
@@ -158,7 +167,8 @@ renderHeader = "host\tmode\tlabels\tconverged\terrored\tage\tflags"
 
 {- | One line per host, tab-separated: host, mode, @label=id@sha256[:12]@
 per label (comma-separated, @-@ for none), @converged/total@, errored,
-the document's age in seconds, and @stale@ or nothing. -}
+the document's age in seconds, and @stale@, @refused@ ('rowRefused'), both or
+nothing. -}
 renderRow :: Row -> Text
 renderRow r =
     Text.intercalate
@@ -169,7 +179,7 @@ renderRow r =
         , Text.pack (show r.rowConverged) <> "/" <> Text.pack (show r.rowNodes)
         , Text.pack (show r.rowErrored)
         , Text.pack (show (round r.rowAge :: Integer)) <> "s"
-        , if r.rowStale then "stale" else ""
+        , Text.intercalate "," (["stale" | r.rowStale] <> ["refused" | not (null r.rowRefused)])
         ]
   where
     labelText :: AppliedDocument -> Text
@@ -218,7 +228,7 @@ renderPrograms docs =
 -- | The row as @--json@ prints it.
 rowValue :: Row -> Value
 rowValue r =
-    object
+    object $
         [ "host" .= r.rowHost
         , "mode" .= r.rowMode
         , "labels" .= r.rowLabels
@@ -230,6 +240,7 @@ rowValue r =
         , "stale" .= r.rowStale
         , "file" .= r.rowFile
         ]
+            <> ["refused" .= r.rowRefused | not (null r.rowRefused)]
 
 instance ToJSON Row where
     toJSON = rowValue
