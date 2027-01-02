@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+* `SreBox.NtfyServer` (new): an ntfy server in a rootless container of an account of its own, for one reader and one writer, each
+  held to topics with one beginning. Password and token are made on the machine. No sign-up, no attachments.
 * `SreBox.DatabaseMachine` (new): a whole Debian without systemd that `salmon-init` starts: its network, sshd for one's key, and Postgres
   as its own user with its database, reached from outside with a password and TLS. Host key and password are made by the machine when it
   first starts. The disk is made once and never written again. Run in qemu only, for minutes. `SreBox.MinimalImage` exports `sha256Text`

@@ -56,6 +56,7 @@ library
                    , SreBox.AgentsExe
                    , SreBox.AgentsExe.Sessions
                    , SreBox.LlmServer
+                   , SreBox.NtfyServer
                    , SreBox.DatabaseService
                    , SreBox.DatabaseService.Request
                    , SreBox.OpenBao
@@ -291,6 +292,7 @@ test-suite salmon-ops-recipes-test
                     , Test.CheckSpec
                     , Test.AgentsExeSpec
                     , Test.LlmServerSpec
+                    , Test.NtfyServerSpec
                     , Test.DatabaseServiceSpec
                     , Test.OpenBaoSpec
                     , Test.AmendNodeSpec
@@ -531,6 +533,7 @@ test-suite salmon-ops-recipes-test
                     , comonad ^>=5.0.10
                     , containers >=0.6.8 && <0.8
                     , contravariant ^>=1.5.6
+                    , crypton >=1.0.6 && <2.3
                     , crypton-connection >=0.4.5 && <0.5
                     , crypton-x509-store >=1.8.0 && <1.11
                     , cryptohash-sha256 ^>=0.11.102.1

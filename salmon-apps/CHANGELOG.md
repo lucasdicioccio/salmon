@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+* `salmon-ntfy` (new): an ntfy server of one's own, for notifications to one phone from one program (`SreBox.NtfyServer`).
 * `salmon-database-machine` (new): the disk of a Debian machine without systemd, with ssh and Postgres, and the program that runs it
   under `salmon-init` (`SreBox.DatabaseMachine`).
 * `salmon-minimal-image config plain` (new): an image of `salmon-init`, a configuration for it and programs, and nothing else.

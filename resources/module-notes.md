@@ -12979,6 +12979,49 @@ time, 15 hostile ones, and `run serve --follow` on a folder with good and bad re
 hosts (`admin_routing`), two workers at the same time, a process killed by the kernel (the cuts are between statements; Postgres does the rest), the worker as a
 systemd service with folders of three accounts, a sudden loss of power (the answer is not synced to the disk; the next run compares and repairs it).
 
+## `SreBox.NtfyServer` and `salmon-ntfy`: an ntfy server for one reader and one writer (card `c50a5fc1`)
+
+User guide: `resources/salmon-apps.md`, "salmon-ntfy". Nothing existing renders differently.
+
+- **Why not a container of `SreBox.PublicSites`**: those are root's podman, without a volume or a configuration. This one is
+  rootless, of an account of its own (`Sessions.accountReady`), and `salmon-sites` leads to it with an `at` entry, which it always could.
+- **Two passes of one binary.** A user-scope quadlet is applied by its user (`systemctl --user`, its own podman store), so
+  `ntfy-container` runs the copy in `/usr/local/lib/NAME` through `runuser` with `InAccount`. It has no check: asking is the
+  same run. `run down` skips it when the account does not linger any more, or a second `run down` would fail.
+- **The account's home is in `passwd`** (`/var/lib/NAME`), hence `ntfy-account` and not `User.serviceUser`, whose home is
+  `/nonexistent`: the user manager takes `HOME` from there and would find no quadlet. An account of that name with another home is refused.
+- **The logins are in `server.yml`** (`auth-users`, `auth-access`, `auth-tokens`), made again by ntfy at each start, so an
+  emptied database changes nobody. bcrypt is salted, so the hash in the file is kept while it still fits the password;
+  a new one each pass would restart the server each pass.
+- **ntfy says a token or user line it cannot read in its log.** So `tokenIn` and `ntfyProblems` are stricter than ntfy, and a
+  file they refuse is neither used, replaced nor quoted.
+- **`web-root: disable`**: the web page puts the login in `?auth=` of its requests, and nginx's access log has the query. The API
+  still takes `?auth=`; the apps and `curl -u` send a header.
+- **`behind-proxy`**: the last address of `X-Forwarded-For` counts, and `Nginx.Edge` appends, so a visitor cannot choose its own.
+  The port is on the loopback only; a program on the machine could.
+- **Upstream** (ntfy's `forwardPollRequest`, and seen by a stand-in): `POST /SHA256(BASE_URL/TOPIC)`, headers `X-Poll-ID` and
+  `User-Agent: ntfy/VERSION`, `Content-Length: 0`. The Layer 2 case compares the whole list of header names, so a new version that sends more fails there.
+- **`closedToStrangers`** asks for a topic without a login and wants a 403: an open server fails `run up`.
+- A user may make tokens for itself (`/v1/account/token`); they have its rights. One made with an old password stays good after the
+  password is changed, until it ends (three days if not said otherwise).
+- **`/etc/NAME` and `/var/lib/NAME` are never removed** (`keptDir`): the secrets and databases in them are kept, and the plain directory
+  node's `down` failed over them, so the first real `run down` exited 1.
+- **`bind` makes its host path a directory** unless told otherwise, so the configuration is a `VolumeMount`. Found on the first real apply.
+- **nginx buffers an `at` project** (`proxy_buffering` is off for a socket and for laptops only): on the real run a held-open
+  `/TOPIC/json` stayed silent for 15 s after a message, `/TOPIC/ws` had it in 0.1 s. Not changed here: it would render every site again.
+
+**Run (2027-01-02)**, a public Ubuntu 26.04 machine with `salmon-sites` applied before, ntfy 2.41.0: `run up` twice (the second restarts
+nothing), from outside the 22 questions of the card before and after a restart of the unit, the message kept; both secrets and both
+hashes searched for in the whole journal (nginx's log and ntfy's are in it), `podman inspect`, the unit, the processes' arguments, the environment and salmon's reports: in none. 75 messages at once: 54 taken, 21 got HTTP 429. `run down` twice, `run up` with the same secrets; the full
+removal left `/etc/passwd`, `group`, `subuid` and `subgid` as before, and `run up` after it built everything again.
+Layer 2, `Test.NtfyServerSpec` (user scope, a stand-in upstream reached through `pasta:-T`).
+Protections removed one at a time, against the 16 Layer 0 tests of the module (15 removals, each caught): two tests fail for `deny-all`,
+the reader's `read-only`, the writer's `write-only`, the beginning of its topics, and the characters allowed there; one fails for
+`web-root`, the image's digest, another's account, the 403 of `closedToStrangers`, the kept hash, an unusable file replaced, the same
+quoted, mode 0600, `hardened`, and the directories kept by `run down`.
+
+**Not run**: a phone, an iPhone woken through ntfy.sh, a reboot, arm64.
+
 ## `SreBox.LlmServer` and `salmon-llm`: a language model for chat (card `f646b28c`)
 
 User guide: `resources/salmon-apps.md`, "salmon-llm". llama.cpp's `llama-server` as a systemd service; the release and model nodes and the

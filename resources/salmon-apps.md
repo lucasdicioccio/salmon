@@ -65,6 +65,7 @@ entry says so, and says against what.
 | `salmon-llm` | a language model for chat and tool calls on a machine, llama.cpp with an OpenAI-style endpoint and a key; agents-exe can use it | no | by hand as root in a container with systemd: a 3B model, chat and tool calls from agents-exe |
 | `salmon-mail-sending` | programs of a machine send mail through a mail provider, with SPF, DKIM and DMARC in DNS | no | the real Postfix and microdns with a stand-in provider, in containers (Layer 2) |
 | `salmon-mail-server` | a mail server of one's own for sending, with an account for each program | no | the real Postfix, Dovecot, rspamd and microdns with stand-ins for a receiver and a mail company, in containers (Layer 2) |
+| `salmon-ntfy` | an ntfy server of one's own, for notifications to one phone from one program, in a rootless container | no | on a public machine behind `salmon-sites`, asked with curl; no phone |
 | `salmon-microdns-zone` | one delegated DNS zone served on this machine's public address | no | by hand on a rented machine, for a zone really delegated to it |
 | `salmon-throwaway-vms` | throwaway virtual machines for builds and tests, given out by this machine | no | by hand on a rented machine, with real builds and test runs |
 | `salmon-fleet` | the controller's side of pull mode: fold status documents, make and use signing keys | yes | Layer 0 |
@@ -755,6 +756,74 @@ containers, with a receiver that judges SPF, DKIM and DMARC and a stand-in for
 a mail company. **Never tried:** delivery to a real mailbox, so no real
 receiver, domain, public DNS, reverse name, open port 25 or mail company. Code:
 [`MailServer.hs`](../salmon-apps/src/MailServer.hs).
+
+### salmon-ntfy
+
+A small [ntfy](https://ntfy.sh) server: one program sends, one phone receives.
+Nobody reads or writes without a login, there is no sign-up, and there are no
+attachments. It runs in a rootless container of an account of its own, on a
+loopback port, behind a web server that has the name and the certificate.
+
+`ntfy.json`:
+
+```json
+{
+  "name": "ntfy",
+  "image": "docker.io/binwiederhier/ntfy:v2.41.0@sha256:08ef0c00ff7d0d6b2bbd706944fdd3e0da30f317905426ffbc76c3d73d33cb90",
+  "base_url": "https://ntfy.proj.example.org",
+  "loopback_port": 9020,
+  "topics": "alerts-",
+  "reader": "phone",
+  "writer": "watcher",
+  "upstream": "https://ntfy.sh"
+}
+```
+
+```sh
+salmon-ntfy config --file ntfy.json > ntfy.directive
+salmon-ntfy run tree < ntfy.directive          # what it will do
+sudo salmon-ntfy run up < ntfy.directive       # on the server
+```
+
+Then give it its name. With `salmon-sites`, one more entry of `projects`, without a sign-in
+(the phone's app cannot pass one; ntfy has its own):
+
+```json
+{"name": "ntfy", "backend": {"at": {"host": "127.0.0.1", "port": 9020}}}
+```
+
+- **On the phone**, in ntfy's app: the server `https://ntfy.proj.example.org`, the user
+  `phone`, and the password in `/etc/ntfy/reader-password` (root reads it). Then a topic
+  that begins with `alerts-`.
+- **The program** sends with the token in `/etc/ntfy/writer-token`:
+  `curl -H "Authorization: Bearer $TOKEN" -d "a text" https://ntfy.proj.example.org/alerts-disk`.
+- The phone's user can only read, the token can only write, and both only topics that begin with `topics`.
+- **`upstream`** is for iPhones, which only Apple can wake. For each message
+  ntfy.sh gets the message's number and a hash of the topic's address, not the text
+  or the title. Without it an iPhone shows messages late, some after hours.
+- **A new password or token**: remove its file and `run up` again. The server restarts.
+- **Limits** are ntfy's own: 60 requests at once from one address, then one every 5
+  seconds (HTTP 429 beyond); 4096 bytes a message, and a longer one is refused. Messages are kept for 12 hours.
+- **ntfy's web page is off**: it sends the login in the address of its requests, and the web server in front
+  writes addresses in its log. Use the apps or `curl`.
+- **Stop it**: `sudo salmon-ntfy run down < ntfy.directive`. The password, the token,
+  the account and the databases stay, and `run up` brings it back with them.
+- **Remove it**: `run down`, take the entry out of `sites.json` and apply that, then
+
+  ```sh
+  sudo userdel ntfy
+  sudo rm -rf /var/lib/ntfy /etc/ntfy /usr/local/lib/ntfy
+  ```
+
+- **Behind `salmon-sites`, a stream held open** (`/alerts-disk/json` without `poll=1`) gets its messages late, because nginx
+  collects them first. ntfy's WebSocket (`/alerts-disk/ws`) is at once, and so is asking with `poll=1`.
+
+**Run:** on a public machine behind `salmon-sites`, with the real ntfy.sh upstream, asked from outside with `curl`:
+every right and refusal above, the limit of 60 requests, a second `run up`, a restart, `run down`, the removal and a new
+`run up` after it. In the test suite the same against a stand-in for
+ntfy.sh. **Not run:** a phone, so neither ntfy's app nor the waking of an iPhone; a reboot; an arm64 server.
+
+Code: [`NtfyServer.hs`](../salmon-ops-recipes/src/SreBox/NtfyServer.hs).
 
 ### salmon-microdns-zone
 
