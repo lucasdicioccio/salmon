@@ -4,8 +4,8 @@
 #
 # usage: bench/compare.sh OUTPUT_DIR
 #
-#   PURUSTS="1.3.1=SHA256 1.6.1=SHA256"      the releases to use, side by side
-#                        (the default: round five's), or a commit of purust,
+#   PURUSTS="1.6.1=SHA256 1.6.2=SHA256"      the releases to use, side by side
+#                        (the default: round six's), or a commit of purust,
 #                        without "=", through its own JavaScript build
 #   RUNS=5  CPUS=4  MEMORY=8g                the published settings
 #   CORE=3               every program is pinned to this one CPU; empty: not pinned
@@ -26,7 +26,7 @@ here=$(cd "$(dirname "$0")" && pwd); exp=$(dirname "$here"); repo=$(git -C "$her
 mkdir -p "$1"; O=$(cd "$1" && pwd)
 
 ROUND_ONE=0c05a1e4   # the commit of specs/purescript-purust-study.md
-PURUSTS=${PURUSTS:-"1.3.1=5fba2ca13571fe0bfd9db3726c654869b4486d9d037a6b5f2771224a405596e5 1.6.1=1ea9cab3e10fa153fad78a8de7677496526fea280f0240cb269ae9f2abb3ef35"}
+PURUSTS=${PURUSTS:-"1.3.1=5fba2ca13571fe0bfd9db3726c654869b4486d9d037a6b5f2771224a405596e5 1.6.1=1ea9cab3e10fa153fad78a8de7677496526fea280f0240cb269ae9f2abb3ef35 1.6.2=7ba7830640cf72e15328c3c1b2c629a7eb508f5ab4d10f27f77fcb7f245e3793"}
 tag=$(for p in $PURUSTS; do printf %s_ "${p%%=*}"; done); tag=${tag%_}
 IMAGE=${IMAGE:-localhost/salmon-purs-compare:$tag}
 RUNS=${RUNS:-5} CPUS=${CPUS:-4} MEMORY=${MEMORY:-8g} CORE=${CORE-3}
