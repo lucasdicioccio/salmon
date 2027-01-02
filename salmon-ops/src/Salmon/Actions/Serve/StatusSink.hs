@@ -63,7 +63,8 @@ and the HTTP @/status@ answers; @last.converge@ and @last.follow@ are the
 tagged report objects exactly as @--json@ prints them (@stream@ included),
 @null@ until there has been one. A loop that may replace its own binary
 (@--follow-switch@) adds @"binary"@: which one runs, which one a document
-wants, and why that one is not running. A machine that runs programs for a
+wants, and why that one is not running. A label whose newest document was not
+taken adds @"refused"@, a list of label, @sha256@, @why@ and when. A machine that runs programs for a
 declaration ("SreBox.SmallMachine") adds @"machine"@ ('sinkMachine').
 -}
 module Salmon.Actions.Serve.StatusSink (
@@ -113,7 +114,7 @@ import System.Posix.Unistd (getSystemID, nodeName)
 
 import qualified Salmon.Actions.Follow as Follow
 import qualified Salmon.Actions.Serve as Serve
-import Salmon.Actions.Serve (AppliedDocument (..), Followed (..), World (..))
+import Salmon.Actions.Serve (AppliedDocument (..), Followed (..), RefusedDocument, World (..))
 import Salmon.Actions.Serve.Certificate (CertificateStatus)
 import Salmon.Reporter
 import Salmon.Reporter.Tagged (Tagged (..), binaryValue, certificateValue)
@@ -167,6 +168,9 @@ data Document = Document
     , docMachine :: !(Maybe Value)
     -- ^ 'machineStatus', from a machine that has one; the member is left
     -- out otherwise
+    , docRefused :: [RefusedDocument]
+    -- ^ per label, its newest document when that was refused; the member is
+    -- left out when there is none
     }
     deriving (Show, Eq)
 
@@ -184,6 +188,7 @@ instance ToJSON Document where
                 <> ["binary" .= b | Just b <- [d.docBinary]]
                 <> ["certificates" .= d.docCertificates | not (null d.docCertificates)]
                 <> ["machine" .= m | Just m <- [d.docMachine]]
+                <> ["refused" .= d.docRefused | not (null d.docRefused)]
 
 instance FromJSON Document where
     parseJSON = withObject "salmon status document" $ \o -> do
@@ -205,6 +210,7 @@ instance FromJSON Document where
             <*> o .:? "binary"
             <*> o .:? "certificates" .!= []
             <*> o .:? "machine"
+            <*> o .:? "refused" .!= []
 
 -------------------------------------------------------------------------------
 
@@ -296,7 +302,7 @@ sinkMachine sink = atomically . writeTVar sink.sinkMachineStatus . Just
 
 {- | The reporter to compose beside the loop's own. It keeps the last
 converge-stop and the last follow report, and wakes the writer on a pass
-ending or a document being injected; everything else passes through
+ending or a document being injected or refused; everything else passes through
 unobserved. The objects kept are the tagged ones — @stream@ included — so
 what the sink carries is byte-for-byte what @--json@ printed.
 -}
@@ -308,14 +314,18 @@ sinkReporter sink = ReporterM $ \tagged ->
             wake
         FromFollow rep -> do
             modifyIORef' sink.sinkLast (\(c, _) -> (c, Just (toJSON tagged)))
-            when (injected rep) wake
+            when (news rep) wake
         FromServe Serve.CertificateReport{} -> wake
         _ -> pure ()
   where
     wake = atomically (writeTVar sink.sinkWake True)
-    injected Follow.Injected{} = True
-    injected Follow.Binary{} = True
-    injected _ = False
+    news rep = case rep of
+        Follow.Injected{} -> True
+        Follow.Binary{} -> True
+        Follow.Rejected{} -> True
+        Follow.Malformed{} -> True
+        Follow.Stale{} -> True
+        _ -> False
 
 {- | Write the document once, now. Nothing before the observer has
 installed the world accessor; a failure is reported once per run of them.
@@ -328,9 +338,12 @@ writeNow sink = do
         Just readStatus -> do
             attempt <- try $ do
                 now <- getCurrentTime
+                -- the documents before the nodes: the other way round a
+                -- document could stand beside the nodes of the one before
+                labels <- maybe (pure []) followedApplied sink.sinkFollowed
                 status <- readStatus
                 mode <- maybe (pure Serve.Interactive) followedMode sink.sinkFollowed
-                labels <- maybe (pure []) followedApplied sink.sinkFollowed
+                refused <- maybe (pure []) followedRefused sink.sinkFollowed
                 binary <- maybe (pure Nothing) followedBinary sink.sinkFollowed
                 certificates <- join (readIORef sink.sinkCertificateStatuses)
                 machine <- traverse machineStatus =<< atomically (readTVar sink.sinkMachineStatus)
@@ -347,6 +360,7 @@ writeNow sink = do
                             , docBinary = binaryValue <$> binary
                             , docCertificates = certificateValue <$> certificates
                             , docMachine = machine
+                            , docRefused = refused
                             }
                 case sink.sinkManager of
                     Just manager -> postDocument manager sink.sinkConfig.configPath (encode doc)

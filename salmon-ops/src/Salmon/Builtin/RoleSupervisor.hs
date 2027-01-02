@@ -296,7 +296,7 @@ roleMainHooked change role serveR r rewrites configure mkProgram = do
         SelfCheck nonce -> do
             client <- SalmonInit.newSystemClient
             cmd <- serveCommandOrExit role
-            CLI.execCommandOrSeedHooked CLI.defaultServeHooks serveR r rewrites configure (mkProgram client) (CLI.Run (CLI.RunServeCheck (Text.pack nonce) cmd))
+            CLI.execCommandOrSeedHooked (change CLI.defaultServeHooks) serveR r rewrites configure (mkProgram client) (CLI.Run (CLI.RunServeCheck (Text.pack nonce) cmd))
         Supervisor -> do
             -- before the channel is taken: another binary chosen by a
             -- document ("Salmon.Actions.Follow.Switch") takes it instead

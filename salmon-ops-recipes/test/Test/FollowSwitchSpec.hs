@@ -622,6 +622,13 @@ lifeCycle = withRig $ \rig -> do
         kept r mute "check itself"
         still "a program that knows nothing of this"
 
+        -- a newer document that names none: nothing is wanted any more
+        publish rig "web" (documentOf "d7b" 7 a Nothing)
+        fetch r
+        eventually r "the refusal is over" ((== "running") <$> binaryStatus r "state")
+        assertEqual "nor is anything wanted" Null =<< binaryStatus r "wanted"
+        still "without a binary"
+
         -- the binary is right and cannot read its own document
         publish rig "web" (documentOf "d8" 8 [["--no-such-flag"]] (Just v2))
         fetch r

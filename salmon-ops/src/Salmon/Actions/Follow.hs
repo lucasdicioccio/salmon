@@ -146,9 +146,12 @@ module Salmon.Actions.Follow (
     followerJournaled,
     gated,
     newMode,
+    Heard (..),
     newApplied,
     followed,
     appliedDocuments,
+    documentTaken,
+    refusedDocuments,
     Applied (..),
     diffBatch,
 
@@ -160,7 +163,7 @@ module Salmon.Actions.Follow (
 
 import Control.Concurrent.MVar (MVar, readMVar)
 import Control.Concurrent.STM (TChan, atomically, writeTChan)
-import Control.Exception (SomeException, try)
+import Control.Exception (SomeException, bracket, try)
 import Control.Monad (forM, forM_, unless, when)
 import Data.Aeson (FromJSON (..), ToJSON (..), Value, eitherDecode, encode, object, withObject, (.:), (.:?), (.=))
 import Data.ByteString.Lazy (ByteString)
@@ -181,11 +184,13 @@ import Data.Time.Clock.POSIX (getPOSIXTime)
 import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, getFileSize, getModificationTime, renameFile)
 import System.FilePath ((<.>), (</>))
 import System.IO (hFlush, stdout)
+import qualified System.Posix.IO as Posix
+import System.Posix.Unistd (fileSynchronise)
 
 import qualified Salmon.Actions.Follow.Scheduler as Scheduler
 import qualified Salmon.Actions.Query as Query
 import qualified Salmon.Actions.Serve as Serve
-import Salmon.Actions.Serve (Declaration (..), Line (..), Origin (..), Producer (..), Provenance (..), ServeCommand (..))
+import Salmon.Actions.Serve (Declaration (..), RefusedDocument (..), Line (..), Origin (..), Producer (..), Provenance (..), ServeCommand (..))
 import Salmon.Reporter
 
 -------------------------------------------------------------------------------
@@ -442,7 +447,13 @@ writeCache dir lbl c = do
     let path = cachePath dir lbl
         tmp = path <.> "tmp"
     LByteString.writeFile tmp (encode c)
+    synced tmp Posix.ReadWrite
     renameFile tmp path
+    synced dir Posix.ReadOnly
+  where
+    -- or a power cut some seconds later brings back the document before this
+    -- one
+    synced p mode = bracket (Posix.openFd p mode Posix.defaultFileFlags{Posix.cloexec = True}) Posix.closeFd fileSynchronise
 
 -------------------------------------------------------------------------------
 -- following
@@ -673,34 +684,59 @@ runs. Starts 'Serve.Following'; only the startup round can turn it to
 newMode :: IO (IORef Serve.Mode)
 newMode = newIORef Serve.Following
 
-{- | The cell the fetcher keeps the document last applied per label in,
-made by the caller for the same reason as 'newMode': the status sink reads
-it ('appliedDocuments') and the sink is composed before the producer runs.
-Starts empty. -}
-newApplied :: IO (IORef (Map Label Applied))
-newApplied = newIORef Map.empty
+{- | What became of each label's documents. -}
+data Heard = Heard
+    { heardApplied :: IORef (Map Label Applied)
+    -- ^ the document last sent to the loop, which the next diff is against
+    , heardTaken :: IORef (Map Label Applied)
+    -- ^ the one whose seeds the loop has declared
+    , heardRefused :: IORef (Map Label Serve.RefusedDocument)
+    -- ^ the newest document, when it was refused. Not read off the reports:
+    -- the round that refuses one ends with a 'Backoff', and one that is taken
+    -- back (the registry has the applied document again) is no report at all
+    }
+
+{- | Made by the caller for the same reason as 'newMode': the status sink reads
+it ('appliedDocuments', 'refusedDocuments') and the sink is composed before the
+producer runs. Starts empty. -}
+newApplied :: IO Heard
+newApplied = Heard <$> newIORef Map.empty <*> newIORef Map.empty <*> newIORef Map.empty
 
 -- | The loop's side: what @fetch@ pokes, what @status@ reads, and what
 -- the status sink lists per label.
-followed :: Scheduler.Poke -> IORef Serve.Mode -> IORef (Map Label Applied) -> Serve.Followed
-followed pk mode applied =
+followed :: Scheduler.Poke -> IORef Serve.Mode -> Heard -> Serve.Followed
+followed pk mode heard =
     Serve.Followed
         { Serve.followedFetch = Scheduler.poke pk
         , Serve.followedMode = readIORef mode
-        , Serve.followedApplied = appliedDocuments applied
+        , Serve.followedApplied = appliedDocuments heard
+        , Serve.followedTaken = documentTaken heard
+        , Serve.followedRefused = refusedDocuments heard
         , Serve.followedBinary = pure Nothing
         }
 
 -- | The document last applied per label, in label order, as the status
 -- sink publishes it.
-appliedDocuments :: IORef (Map Label Applied) -> IO [Serve.AppliedDocument]
-appliedDocuments applied = do
-    m <- readIORef applied
+appliedDocuments :: Heard -> IO [Serve.AppliedDocument]
+appliedDocuments heard = do
+    m <- readIORef heard.heardTaken
     pure [Serve.AppliedDocument (labelText lbl) a.appliedId a.appliedDigest.unDigest a.appliedAt | (lbl, a) <- Map.toList m]
+
+-- | The loop has declared this document. One that a newer has followed
+-- meanwhile is not listed any more: that one's turn comes.
+documentTaken :: Heard -> Provenance -> IO ()
+documentTaken heard prov = do
+    sent <- readIORef heard.heardApplied
+    forM_ [(l, a) | (l, a) <- Map.toList sent, labelText l == prov.provLabel, a.appliedDigest.unDigest == prov.provDigest] $ \(l, a) ->
+        atomicModifyIORef' heard.heardTaken (\m -> (Map.insert l a m, ()))
+
+-- | The documents that were refused and that no other has followed, in label order.
+refusedDocuments :: Heard -> IO [Serve.RefusedDocument]
+refusedDocuments heard = Map.elems <$> readIORef heard.heardRefused
 
 -- | The producer, on the system clock and seeded from the wall clock (so
 -- that two hosts started together draw different jitter). See 'followerWith'.
-follower :: Reporter Report -> Scheduler.Poke -> IORef Serve.Mode -> IORef (Map Label Applied) -> Follow -> IO () -> Producer
+follower :: Reporter Report -> Scheduler.Poke -> IORef Serve.Mode -> Heard -> Follow -> IO () -> Producer
 follower = followerJournaled Nothing
 
 {- | 'follower' for a loop with a journal ('Serve.serveJournaled'), given the
@@ -715,10 +751,10 @@ labels the journal knows ('Serve.journaledLabels'). Three things differ:
     declared or retired then, and the mode is 'Serve.Replay' all the same;
   * the first round is followed by a 'Serve.Settle'.
 -}
-followerJournaled :: Maybe (Set Text) -> Reporter Report -> Scheduler.Poke -> IORef Serve.Mode -> IORef (Map Label Applied) -> Follow -> IO () -> Producer
-followerJournaled journaled r pk mode applied follow primed = Producer $ \inbox -> do
+followerJournaled :: Maybe (Set Text) -> Reporter Report -> Scheduler.Poke -> IORef Serve.Mode -> Heard -> Follow -> IO () -> Producer
+followerJournaled journaled r pk mode heard follow primed = Producer $ \inbox -> do
     seed <- fromIntegral . (`div` 1000) . fromEnum <$> getPOSIXTime
-    produceInto (followerOn journaled r (Scheduler.systemClock pk) (Scheduler.mkRng seed) mode applied follow primed) inbox
+    produceInto (followerOn journaled r (Scheduler.systemClock pk) (Scheduler.mkRng seed) mode heard follow primed) inbox
 
 {- | The producer. One round runs synchronously before the given action
 (meant to release the standard-input producer, see 'gated'), and whatever it
@@ -730,14 +766,14 @@ then run on the schedule ("Salmon.Actions.Follow.Scheduler"), on the clock
 given: the system's, or a test's. The thread never sends an 'Eof': a
 registry that goes quiet is not the loop ending.
 -}
-followerWith :: Reporter Report -> Scheduler.Clock -> Scheduler.Rng -> IORef Serve.Mode -> IORef (Map Label Applied) -> Follow -> IO () -> Producer
+followerWith :: Reporter Report -> Scheduler.Clock -> Scheduler.Rng -> IORef Serve.Mode -> Heard -> Follow -> IO () -> Producer
 followerWith = followerOn Nothing
 
 -- | 'followerWith', and 'followerJournaled' on the clock given.
-followerOn :: Maybe (Set Text) -> Reporter Report -> Scheduler.Clock -> Scheduler.Rng -> IORef Serve.Mode -> IORef (Map Label Applied) -> Follow -> IO () -> Producer
-followerOn journaled r clock rng mode applied follow primed = Producer $ \inbox -> do
+followerOn :: Maybe (Set Text) -> Reporter Report -> Scheduler.Clock -> Scheduler.Rng -> IORef Serve.Mode -> Heard -> Follow -> IO () -> Producer
+followerOn journaled r clock rng mode heard follow primed = Producer $ \inbox -> do
     runReporter r (Following (registryName follow.followRegistry) follow.followLabels follow.followSchedule)
-    st <- Fetcher applied <$> newIORef Map.empty <*> newIORef Set.empty <*> newIORef Map.empty
+    st <- Fetcher heard.heardApplied heard.heardTaken heard.heardRefused <$> newIORef Map.empty <*> newIORef Set.empty <*> newIORef Map.empty
     cached <- loadCache
     replayed <- forM follow.followLabels $ \lbl -> do
         outcome <- fetchOne r follow st lbl
@@ -826,6 +862,10 @@ data Seen = Seen
 data Fetcher = Fetcher
     { fetcherApplied :: IORef (Map Label Applied)
     -- ^ per label, the document the loop last heard about
+    , fetcherTaken :: IORef (Map Label Applied)
+    -- ^ 'heardTaken'
+    , fetcherRefused :: IORef (Map Label Serve.RefusedDocument)
+    -- ^ 'heardRefused'
     , fetcherSeen :: IORef (Map Label Seen)
     -- ^ per label, a newer document waiting for its window
     , fetcherFresh :: IORef (Set Label)
@@ -870,7 +910,7 @@ fetchOne r follow st lbl = do
     case outcome of
         Left ex -> complain (FetchFailed lbl (Text.pack (show ex))) >> pure Scheduler.Failed
         Right Absent -> complain (maybe (Missing lbl) (const (Vanished lbl)) applied) >> pure Scheduler.Unchanged
-        Right Unchanged -> pure Scheduler.Unchanged
+        Right Unchanged -> taken >> pure Scheduler.Unchanged
         Right (Found stamp digest bytes)
             -- the mtime moved but the bytes did not: the starvation rule.
             -- Remember the new stamp so the file is not re-read every round.
@@ -878,24 +918,27 @@ fetchOne r follow st lbl = do
                 case seen of
                     Just s -> modifyIORef' st.fetcherSeen (Map.insert lbl s{seenStamp = Just stamp})
                     Nothing -> modifyIORef' st.fetcherApplied (Map.adjust (\a -> a{appliedStamp = Just stamp}) lbl)
+                taken
                 pure Scheduler.Unchanged
             | otherwise -> do
                 -- verified before it is parsed, on the bytes as fetched
                 verdict <- verify follow lbl digest bytes
                 case verdict of
-                    Left why -> complain (Rejected lbl digest why) >> pure Scheduler.Failed
+                    Left why -> refuse digest why (Rejected lbl digest why) >> pure Scheduler.Failed
                     Right inner -> elected follow FromRegistry lbl (Cached "" digest bytes) inner >>= \ours -> case eitherDecode inner :: Either String Document of
-                        _ | Leave <- ours -> pure Scheduler.Failed
-                        _ | Refuse why <- ours -> complain (Rejected lbl digest why) >> pure Scheduler.Failed
-                        Left err -> complain (Malformed lbl digest (Text.pack err)) >> pure Scheduler.Failed
+                        -- said elsewhere ('followedBinary')
+                        _ | Leave <- ours -> taken >> pure Scheduler.Failed
+                        _ | Refuse why <- ours -> refuse digest why (Rejected lbl digest why) >> pure Scheduler.Failed
+                        Left err -> refuse digest ("it cannot be read: " <> Text.pack err) (Malformed lbl digest (Text.pack err)) >> pure Scheduler.Failed
                         Right doc
                             | follow.followRefuseOlder
                             , Just newer <- lastPublished
                             , Just published <- doc.docPublished
                             , published < newer ->
-                                complain (Stale lbl doc.docId) >> pure Scheduler.Unchanged
+                                refuse digest "it was published before the one in force" (Stale lbl doc.docId) >> pure Scheduler.Unchanged
                             | otherwise -> do
                                 quiet
+                                taken
                                 modifyIORef' st.fetcherSeen (Map.insert lbl (Seen (Just stamp) digest doc.docId doc.docSeeds doc.docPublished bytes))
                                 modifyIORef' st.fetcherFresh (Set.insert lbl)
                                 pure Scheduler.Changed
@@ -908,6 +951,14 @@ fetchOne r follow st lbl = do
             writeIORef st.fetcherNoise (Map.insert lbl rep last_)
             runReporter r rep
     quiet = modifyIORef' st.fetcherNoise (Map.delete lbl)
+    -- known before it is reported: the report wakes the status sink
+    refuse :: Digest -> Text -> Report -> IO ()
+    refuse digest why rep = do
+        now <- getCurrentTime
+        let r' = Serve.RefusedDocument (labelText lbl) digest.unDigest why now
+        modifyIORef' st.fetcherRefused (Map.insertWith (\new old -> if old.refusedDocDigest == new.refusedDocDigest && old.refusedDocWhy == why then old else new) lbl r')
+        complain rep
+    taken = modifyIORef' st.fetcherRefused (Map.delete lbl)
 
 {- | Inject everything 'Seen' as one batch: per label, the diff against the
 document last applied — so three documents seen inside one window amount to
@@ -942,16 +993,19 @@ injectPending journaled r follow st inbox = do
                                 , provDocument = s.seenId
                                 , provDigest = s.seenDigest.unDigest
                                 }
-                    -- for a loop with a journal: see 'followerJournaled'
-                    taken = [(origin, DocumentTaken) | journaled]
+                    -- with a journal even when nothing else is said: see 'followerJournaled'
+                    taken = [(origin, DocumentTaken)]
                  in if null ups && null downs
-                        then (NoDiff lbl s.seenId s.seenDigest, taken)
+                        then (NoDiff lbl s.seenId s.seenDigest, if journaled then taken else [])
                         else
                             ( Injected lbl s.seenId s.seenDigest (length ups) (length downs)
                             , [(origin, cmd) | cmd <- fmap (entryCommand Add lbl) ups ++ fmap (entryCommand Remove lbl) downs] ++ taken
                             )
             (reports, cmds) = fmap concat (unzip (fmap perLabel (Map.toList seen)))
         writeIORef st.fetcherApplied upcoming
+        -- nothing to wait for: no seed of it is new
+        unless journaled $
+            atomicModifyIORef' st.fetcherTaken ((\new old -> (Map.union new old, ())) (Map.fromList [(lbl, adopt s) | (lbl, s) <- Map.toList seen, NoDiff{} <- [fst (perLabel (lbl, s))]]))
         unless (null cmds) $
             atomically (writeTChan inbox (Batch cmds))
         forM_ reports (runReporter r)

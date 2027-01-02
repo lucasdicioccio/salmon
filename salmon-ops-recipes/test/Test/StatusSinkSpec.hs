@@ -16,10 +16,10 @@ one.
 -}
 module Test.StatusSinkSpec (tests) where
 
-import Control.Concurrent (forkIO, threadDelay)
+import Control.Concurrent (forkIO, killThread, threadDelay)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar, tryPutMVar)
 import Control.Concurrent.STM (TChan, atomically, newTChanIO, readTChan, writeTChan)
-import Control.Exception (SomeException, throwIO, try)
+import Control.Exception (SomeException, finally, throwIO, try)
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import qualified Network.HTTP.Types as HTTP
 import qualified Network.Wai as Wai
@@ -44,7 +44,7 @@ import qualified Salmon.Actions.Follow as Follow
 import Salmon.Actions.Follow (Document (..), Entry (..), Label)
 import qualified Salmon.Actions.Follow.Scheduler as Scheduler
 import qualified Salmon.Actions.Serve as Serve
-import Salmon.Actions.Serve (AppliedDocument (..), Convergence (..), Direction (..), Line (..), NodeState (..), Origin (..), Producer (..), World (..))
+import Salmon.Actions.Serve (AppliedDocument (..), Convergence (..), Direction (..), Line (..), NodeState (..), Origin (..), Producer (..), RefusedDocument (..), World (..))
 import qualified Salmon.Actions.Serve.StatusSink as StatusSink
 import qualified Salmon.Actions.UpDown as UpDown
 import qualified Salmon.Builtin.CommandLine as CommandLine
@@ -63,6 +63,8 @@ tests =
     testGroup
         "Salmon.Actions.Serve.StatusSink and Salmon.Actions.Fleet"
         [ testCase "two loops, one registry, one sink directory: each document names its own host, label, id and mode; rewritten after a typed convergence and after an injection; the fold shows both" twoHostsOneDirectory
+        , testCase "a document that is refused is in the host's own, with why, until the registry has a good one again" refusedDocument
+        , testCase "a document is the host's once the loop has declared it, not when it is sent" declaredFirst
         , testCase "an unwritable sink path is reported once and the loop keeps serving" unwritableSink
         , testCase "the sink stops when its body returns even with the writer mid-write, and the cancel is no failed write" cancelledMidWrite
         , testCase "the fold: both hosts, the label filter, the stale flag, the node counts" pureFold
@@ -341,6 +343,72 @@ twoHostsOneDirectory =
             Right (Object o) -> KeyMap.lookup key o
             _ -> Nothing
 
+{- | Else the new document's name stands beside the nodes of the one before, all
+converged, and who waits for a canary's status to say so goes on too early.
+Here nothing reads the loop's inbox but the test.
+-}
+declaredFirst :: IO ()
+declaredFirst =
+    withTempDir $ \root -> do
+        let web = label "web"
+            follow = Follow.Follow (Follow.directoryRegistry (registryDir root)) [web] schedule Nothing False Follow.noVerifier Nothing
+            sent inbox = atomically (readTChan inbox) >>= \l -> case l of
+                Serve.Batch cmds -> pure [prov | (Serve.Fetched prov, Serve.DocumentTaken) <- cmds]
+                _ -> sent inbox
+            ids heard = map (.appliedDocId) <$> Follow.appliedDocuments heard
+        publish root web "web@1" [["a"]]
+        pk <- Scheduler.newPoke
+        mode <- Follow.newMode
+        heard <- Follow.newApplied
+        inbox <- newTChanIO
+        producer <- forkIO (produceInto (Follow.follower silent pk mode heard follow (pure ())) inbox)
+        flip finally (killThread producer) $ do
+            first <- sent inbox
+            assertEqual "sent, and not the host's yet" [] =<< ids heard
+            mapM_ (Follow.documentTaken heard) first
+            assertEqual "declared" ["web@1"] =<< ids heard
+            publish root web "web@2" [["a"], ["b"]]
+            second <- sent inbox
+            assertEqual "the one before is the host's" ["web@1"] =<< ids heard
+            publish root web "web@3" [["a"], ["c"]]
+            third <- sent inbox
+            mapM_ (Follow.documentTaken heard) second
+            assertEqual "one that a newer followed is passed over" ["web@1"] =<< ids heard
+            mapM_ (Follow.documentTaken heard) third
+            assertEqual "the newest" ["web@3"] =<< ids heard
+            -- the same seeds under another name: nothing is sent, nothing to wait for
+            publish root web "web@4" [["a"], ["c"]]
+            waitFor "the same seeds" ((== ["web@4"]) <$> ids heard)
+
+{- | The last follow report does not say it: the round that refused a document
+ends with a @backoff@, and the registry's return to the document in force is no report at all.
+-}
+refusedDocument :: IO ()
+refusedDocument =
+    withTempDir $ \root -> do
+        let web = label "web"
+            sink = sinkDir root </> "alpha.json"
+            whys :: StatusSink.Document -> [(Text, Text)]
+            whys d = [(r.refusedDocLabel, r.refusedDocWhy) | r <- d.docRefused]
+        publish root web "web@1" [["a"]]
+        _ <- withHost root "alpha" sink [web] $ \_ -> do
+            good <- waitDoc "the first document" sink ((== [("web", "web@1")]) . labelIds)
+            assertEqual "nothing is refused" [] (whys good)
+            replaceFile (Follow.documentPath (registryDir root) web) "{\"salmon\": 1"
+            bad <- waitDoc "the refusal, after the backoff" sink (\d -> not (null (whys d)) && kindOf d.docLastFollow == Just "backoff")
+            assertBool ("its label and why: " <> show (whys bad)) (all (\(l, w) -> l == "web" && "it cannot be read" `Text.isPrefixOf` w) (whys bad))
+            assertEqual "the one in force" [("web", "web@1")] (labelIds bad)
+            later <- waitDoc "a later write" sink ((> bad.docWritten) . (.docWritten))
+            assertEqual "the same refusal, from the same time" bad.docRefused later.docRefused
+            publish root web "web@1" [["a"]]
+            _ <- waitDoc "the one in force is there again" sink (null . whys)
+            replaceFile (Follow.documentPath (registryDir root) web) "nothing"
+            _ <- waitDoc "another refusal" sink (not . null . whys)
+            publish root web "web@2" [["a"], ["b"]]
+            new <- waitDoc "a new one" sink ((== [("web", "web@2")]) . labelIds)
+            assertEqual "and nothing is refused" [] (whys new)
+        pure ()
+
 {- | What hung the Layer 0 suite about one run in a hundred: the writer
 caught the cancel 'StatusSink.withSink' ends it with as one more failed
 write ("SinkFailed ... AsyncCancelled"), went on looping, and 'withAsync''s
@@ -486,7 +554,7 @@ sinkShape = do
 
 programTable :: IO ()
 programTable = do
-    let doc host machine = StatusSink.Document host (read "2026-09-24 10:00:00 UTC") "following" [] Null Nothing Nothing Nothing [] machine
+    let doc host machine = StatusSink.Document host (read "2026-09-24 10:00:00 UTC") "following" [] Null Nothing Nothing Nothing [] machine []
         version v = object ["version" .= (v :: Text), "id" .= ("x" :: Text)]
         job = object ["health" .= ("good" :: Text), "starts" .= (1 :: Int)]
         entry name wanted running problem refused =
@@ -530,6 +598,7 @@ pureFold = do
                 , StatusSink.docBinary = Nothing
                 , StatusSink.docCertificates = []
                 , StatusSink.docMachine = Nothing
+                , StatusSink.docRefused = []
                 }
         docs =
             [ ("/sinks/web-2.json", doc "web-2" (at (-5)) [applied "web" "web@42", applied "canary" "canary@7"] ["converged", "converged", "errored"])
@@ -542,6 +611,17 @@ pureFold = do
     assertEqual "the stale flag past 60s; a clock ahead of the reader's is not stale" [False, True, False] (fmap (.rowStale) rows)
     assertEqual "ages" [-2, 90, 5] (fmap (.rowAge) rows)
     assertEqual "the label filter keeps every host carrying it" ["web-1", "web-2"] (fmap (.rowHost) (Fleet.fold Fleet.defaultOptions{Fleet.optLabel = Just "web"} t0 docs))
+    -- what a host did not take: a document, and the binary that one names
+    let kept = object ["state" .= ("kept" :: Text), "wanted" .= ("00" :: Text), "label" .= ("web" :: Text), "why" .= ("its check failed" :: Text)]
+        refusing d = d{StatusSink.docRefused = [Serve.RefusedDocument "web" "00" "no signature" t0]}
+        row d = Fleet.fold Fleet.defaultOptions t0 [("/sinks/x.json", d)]
+        lastCell = fmap (Text.takeWhileEnd (/= '\t') . Fleet.renderRow) . row
+        plain = doc "x" t0 [applied "web" "web@42"] []
+    assertEqual "a refused document" ["refused"] (lastCell (refusing plain))
+    assertEqual "a binary that is not taken" ["refused"] (lastCell plain{StatusSink.docBinary = Just kept})
+    assertEqual "both flags" ["stale,refused"] (lastCell (refusing (doc "x" (at (-90)) [] [])))
+    assertEqual "neither" [""] (lastCell plain)
+    assertBool "and why" (all (any ("no signature" `Text.isInfixOf`) . (.rowRefused)) (row (refusing plain)))
     assertEqual "a label nobody carries" [] (Fleet.fold Fleet.defaultOptions{Fleet.optLabel = Just "nope"} t0 docs)
     assertEqual "a looser threshold" [False, False, False] (fmap (.rowStale) (Fleet.fold Fleet.defaultOptions{Fleet.optStale = 120} t0 docs))
     assertEqual

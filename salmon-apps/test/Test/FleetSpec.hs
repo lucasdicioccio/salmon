@@ -101,6 +101,7 @@ rowConvergedWithLabels =
         , rowAge = 5
         , rowStale = False
         , rowFile = "/status/host-a.json"
+        , rowRefused = []
         }
 
 rowWithErrors :: Row
@@ -116,6 +117,7 @@ rowWithErrors =
         , rowAge = 10
         , rowStale = False
         , rowFile = "/status/host-b.json"
+        , rowRefused = []
         }
 
 rowIsStale :: Row
@@ -131,6 +133,7 @@ rowIsStale =
         , rowAge = 3600
         , rowStale = True
         , rowFile = "/status/host-c.json"
+        , rowRefused = []
         }
 
 rowNoLabels :: Row
@@ -146,6 +149,7 @@ rowNoLabels =
         , rowAge = 1
         , rowStale = False
         , rowFile = "/status/host-d.json"
+        , rowRefused = []
         }
 
 fixtureRows :: [Row]
@@ -205,6 +209,8 @@ prettyColorOn = do
     assertEqual "host-b (errored) painted" True (paintedAt 4)
     assertEqual "host-c (stale) painted" True (paintedAt 5)
     assertEqual "host-d (converged, ok) untouched" True (untouchedAt 6)
+    let refusing = Text.lines (prettyTable True [rowNoLabels{rowRefused = ["web: why"]}])
+    assertBool "a refused document is painted, and said" ("\ESC[" `Text.isPrefixOf` (refusing !! 3) && "REFUSED" `Text.isInfixOf` (refusing !! 3))
 
 -------------------------------------------------------------------------------
 -- the agents-exe bash-toolbox protocol (documentation/binary-tool.md,

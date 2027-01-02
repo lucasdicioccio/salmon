@@ -138,6 +138,7 @@ module Salmon.Actions.Serve (
     quitRefusedText,
     Followed (..),
     AppliedDocument (..),
+    RefusedDocument (..),
     BinaryStatus (..),
     BinaryState (..),
     renderBinaryState,
@@ -604,11 +605,11 @@ data ServeCommand
       -- was given; without one, nothing is being followed and it says so.
       Fetch
     | -- | everything a followed document asks for has just been declared, the
-      -- document's origin being this command's: with a journal, what the
+      -- document's origin being this command's. The follower is told
+      -- ('followedTaken'), and with a journal, what the
       -- label's earlier documents declared and this one does not is retired
       -- ('Journal.reconcile'), once in a process for each label. Only sent
-      -- by "Salmon.Actions.Follow" ('Salmon.Actions.Follow.followerJournaled');
-      -- without a journal it does nothing. Not spelled by any line of the input language.
+      -- by "Salmon.Actions.Follow". Not spelled by any line of the input language.
       DocumentTaken
     | -- | @help@\/@help TOPIC@: print the command reference, or (when
       -- 'Just' a recognised 'Topic') a lengthier explanation of just that
@@ -1815,6 +1816,12 @@ data Followed = Followed
     -- ^ the document last applied per label, for the status sink
     -- ("Salmon.Actions.Serve.StatusSink"); read-only, a plain read of the
     -- fetcher's own cell
+    , followedTaken :: Provenance -> IO ()
+    -- ^ the loop has declared all of this document ('DocumentTaken'): only
+    -- now is it one that 'followedApplied' lists. Listed when it was sent,
+    -- it would stand beside nodes of the one before, all of them converged
+    , followedRefused :: IO [RefusedDocument]
+    -- ^ per label, the newest document when it was refused; the same kind of read
     , followedBinary :: IO (Maybe BinaryStatus)
     -- ^ which binary this process is, and which one a document wants
     -- ("Salmon.Actions.Follow.Switch"); 'Nothing' without @--follow-switch@
@@ -1893,6 +1900,25 @@ instance ToJSON AppliedDocument where
 instance FromJSON AppliedDocument where
     parseJSON = withObject "applied document" $ \o ->
         AppliedDocument <$> o .: "label" <*> o .: "id" <*> o .: "sha256" <*> o .: "applied"
+
+{- | The newest document of a label, when the fetcher did not take it: the one
+in 'AppliedDocument' stays in force. For the status sink.
+-}
+data RefusedDocument = RefusedDocument
+    { refusedDocLabel :: !Text
+    , refusedDocDigest :: !Text
+    -- ^ of the bytes as fetched
+    , refusedDocWhy :: !Text
+    , refusedDocAt :: !UTCTime
+    }
+    deriving (Show, Eq)
+
+instance ToJSON RefusedDocument where
+    toJSON a = object ["label" .= a.refusedDocLabel, "sha256" .= a.refusedDocDigest, "why" .= a.refusedDocWhy, "refused" .= a.refusedDocAt]
+
+instance FromJSON RefusedDocument where
+    parseJSON = withObject "refused document" $ \o ->
+        RefusedDocument <$> o .: "label" <*> o .: "sha256" <*> o .: "why" <*> o .: "refused"
 
 {- | Which guarantees apply to the world right now, for @status@ (see
 @specs/pull-mode.md@, "what this does not solve"). 'Interactive' when nothing
@@ -3070,7 +3096,9 @@ serveLoop journaled ending windows observe rewrites limit autoConverge0 handling
                         pure True
                     DocumentTaken -> do
                         case origin of
-                            Fetched prov -> documentTaken tending world prov.provLabel
+                            Fetched prov -> do
+                                documentTaken tending world prov.provLabel
+                                forM_ onFetch (`followedTaken` prov)
                             _ -> pure ()
                         pure True
 
