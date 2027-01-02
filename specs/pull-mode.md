@@ -269,13 +269,15 @@ is a new configuration file and a restart, and a client that sends about 150 req
 
 | | to the last machine | requests that failed |
 |---|---|---|
-| all six web servers at once, five times | 5.1 to 6.0 s | 0 of about 1500 each time |
-| the canary first, then the other five, three times | the canary's status after 5.3 to 8.1 s, the last machine after 8.9 to 12.2 s | 0 of about 2400 each time |
-| a new supervisor (46 MB) on all seven, no service restarted | 10.0 s | 0 of 1080 |
-| the front itself changed (there is one, and it is restarted) | 3.2 s | 19 of 349, within 0.1 s |
+| all six web servers at once, 20 times | 3.1 to 6.2 s | none in 19 rounds of about 1500; **93 of 1113 in one** |
+| the canary first, then the other five, 9 times | the canary's status after 5.3 to 9.4 s, the last machine after 8.9 to 13.5 s | none in about 2500 each time |
+| a new supervisor (46 MB) on all seven, no service restarted, 4 times | 9.3 to 11.2 s | none |
+| the front itself changed (there is one, and it is restarted) | 1 to 3 s | 3 to 29, within 0.1 s |
 
-No request failed while web servers restarted because the front asks the next one. A few were late by a second, the time after which it gives up
-on a machine that is gone.
+Few requests fail while web servers restart because the front asks the next one. A few were late by a second, the time after which it gives up
+on a machine that is gone. In the round that lost 93, five of the six machines took the change within 0.4 s of each other. The front leaves a machine that failed
+alone for two seconds, and for one second it had none left. That is the risk of changing one label at once, and it grows with a slower restart. A canary stays
+up while the others change, which helps the front as well.
 
 Nothing rolls a change out one machine at a time: within one label every machine takes it at its next round, which the jitter of
 the rounds spreads over about 5 s. Two things were needed for the canary's status to be worth waiting for. It names a document only once the
