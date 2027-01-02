@@ -3,6 +3,9 @@
 ## Unreleased
 
 * `salmon-ntfy` (new): an ntfy server of one's own, for notifications to one phone from one program (`SreBox.NtfyServer`).
+* `salmon-fleet-machine` (new): the disk of a small fleet, the scripts that start its machines and its registry, and the program that runs
+  each of them under `salmon-init` (`SreBox.FleetMachine`).
+* `salmon-fleet status` shows `refused` for a host that did not take its newest document or binary, and says why on standard error.
 * `salmon-database-machine` (new): the disk of a Debian machine without systemd, with ssh and Postgres, and the program that runs it
   under `salmon-init` (`SreBox.DatabaseMachine`).
 * `salmon-minimal-image config plain` (new): an image of `salmon-init`, a configuration for it and programs, and nothing else.

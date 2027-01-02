@@ -83,6 +83,8 @@ library
                    , SreBox.PostgresVmRootfs
                    , SreBox.InitSupervisorFixture
                    , SreBox.DatabaseMachine
+                   , SreBox.DebianMachine
+                   , SreBox.FleetMachine
                    , SreBox.MinimalImage
                    , SreBox.RoleSupervisorFixture
                    , SreBox.SmallMachine
@@ -443,6 +445,8 @@ test-suite salmon-ops-recipes-test
                     , Test.InitCppVmSpec
                     , Test.DatabaseMachineSpec
                     , Test.DatabaseMachineVmSpec
+                    , Test.FleetMachineSpec
+                    , Test.FleetMachineVmSpec
                     , Test.GeneralMachine
                     , Test.GeneralMachineSpec
                     , Test.GeneralMachineVmSpec

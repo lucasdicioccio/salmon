@@ -2,7 +2,7 @@
 # In a throwaway machine, after the build: what the tests that boot salmon-init need and its image
 # does not have. Called by remote-build-inside.sh, for remote-build.sh --init-tests.
 #
-#   init-tests.sh boot|all|machine|role PROGRAMS ENV CABAL_OPTION...     from the root of the source
+#   init-tests.sh boot|all|machine|role|fleet PROGRAMS ENV CABAL_OPTION...     from the root of the source
 #
 # PROGRAMS has the built programs; the tests' variables are written to ENV, for the shell.
 #
@@ -13,6 +13,7 @@
 #       Test.InitCppVmSpec.
 # role: a static salmon-init and salmon-database-machine, the disk they are on by the commands of
 #       resources/database-machine.md, and a psql, for Test.DatabaseMachineVmSpec.
+# fleet: the same with salmon-fleet-machine and resources/machine-fleet.md, for Test.FleetMachineVmSpec.
 # Uses sudo: not for a machine that is kept.
 set -uo pipefail
 WHAT=$1 PROGRAMS=$2 ENV=$3
@@ -75,11 +76,17 @@ machine() {
   static salmon-machine && echo "export SALMON_MACHINE_STATIC=$HOME/salmon-machine" >>"$ENV"
 }
 
-# The disk is made by the guide's own block of commands, the one with `config image`.
+# The block of a guide's commands that makes a disk, the one with `config image`.
+disk_commands() { # disk_commands GUIDE
+  local commands
+  commands=$(awk '/^```/ { if (inside && block ~ /config image/) printf "%s", block; inside = /^```sh/; block = ""; next } inside { block = block $0 "\n" }' "$1")
+  [ -n "$commands" ] || { echo "no commands in $1 that make a disk" >&2; return 1; }
+  printf '%s\n' "$commands"
+}
+
 role() {
   local commands
-  commands=$(awk '/^```/ { if (inside && block ~ /config image/) printf "%s", block; inside = /^```sh/; block = ""; next } inside { block = block $0 "\n" }' resources/database-machine.md)
-  [ -n "$commands" ] || { echo "no commands in the guide that make a disk" >&2; return 1; }
+  commands=$(disk_commands resources/database-machine.md) || return
   salmon_init && static salmon-database-machine &&
     sudo apt-get install -q -y postgresql-client debootstrap &&
     { [ -e "$HOME/.ssh/id_ed25519" ] || ssh-keygen -q -t ed25519 -N '' -f "$HOME/.ssh/id_ed25519"; } &&
@@ -89,7 +96,19 @@ role() {
   ls -ls "$HOME/database" && df -h / | tail -n 1
 }
 
-if [ "$WHAT" = machine ] || [ "$WHAT" = role ]; then
+fleet() {
+  local commands
+  commands=$(disk_commands resources/machine-fleet.md) || return
+  salmon_init && static salmon-fleet-machine &&
+    sudo apt-get install -q -y debootstrap curl python3 &&
+    d=$HOME/salmon-fleet-machine i=$PWD/$BIN/salmon-init f=$PROGRAMS/salmon-fleet bash -euxo pipefail -c "$commands" &&
+    mkdir "$HOME/fleet/programs" && cp "$HOME/salmon-fleet-machine" "$BIN/salmon-init" "$HOME/fleet/programs/" || return
+  sudo rm -rf "$HOME/fleet/tree"
+  printf 'export SALMON_FLEET_MACHINE=%q SALMON_FLEET_TOOL=%q\n' "$HOME/fleet" "$PROGRAMS/salmon-fleet" >>"$ENV"
+  ls -ls "$HOME/fleet" && df -h / | tail -n 1
+}
+
+if [ "$WHAT" = machine ] || [ "$WHAT" = role ] || [ "$WHAT" = fleet ]; then
   "$WHAT"
   exit
 fi

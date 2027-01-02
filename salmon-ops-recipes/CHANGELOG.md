@@ -4,6 +4,10 @@
 
 * `SreBox.NtfyServer` (new): an ntfy server in a rootless container of an account of its own, for one reader and one writer, each
   held to topics with one beginning. Password and token are made on the machine. No sign-up, no attachments.
+* `SreBox.FleetMachine` (new): Debian machines without systemd, all from one disk, that read what they run from one registry by their
+  label: web servers, and a front before them. Run in qemu only, seven at a time, for minutes.
+* `SreBox.DebianMachine` (new): what it shares with `SreBox.DatabaseMachine`, which renders what it did. `DatabaseMachine.initConfig`
+  is now there, and takes the program's path.
 * `SreBox.DatabaseMachine` (new): a whole Debian without systemd that `salmon-init` starts: its network, sshd for one's key, and Postgres
   as its own user with its database, reached from outside with a password and TLS. Host key and password are made by the machine when it
   first starts. The disk is made once and never written again. Run in qemu only, for minutes. `SreBox.MinimalImage` exports `sha256Text`

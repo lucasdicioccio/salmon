@@ -345,6 +345,7 @@ command line and what of it has been run:
 | `salmon-minimal-image` | a virtual machine's disk that holds a kernel, `salmon-init`, a supervisor and one stateless job, and nothing else — see [`resources/minimal-image.md`](resources/minimal-image.md), and [`resources/init-cpp-service.md`](resources/init-cpp-service.md) for an example in C++ |
 | `salmon-machine` | the same machine with salmon as its supervisor; also sets up an interface of any Linux machine, over netlink — see [`resources/minimal-image.md`](resources/minimal-image.md) |
 | `salmon-database-machine` | a whole Debian without systemd in qemu, started by `salmon-init`: network, ssh with a key, and Postgres — see [`resources/database-machine.md`](resources/database-machine.md) |
+| `salmon-fleet-machine` | a small fleet of such machines in qemu, each running what a signed document for its label says — see [`resources/machine-fleet.md`](resources/machine-fleet.md) |
 | `salmon-arm64-build` | a static arm64 build of one of these binaries, compiled under emulation |
 | `salmon-docs-sync` | rebuild, commit and push the website (`docs/`) when its sources change |
 

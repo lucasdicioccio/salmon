@@ -1682,6 +1682,63 @@ Guide: `resources/database-machine.md`. Binary: `salmon-database-machine`; seeds
 - An upgrade of Postgres, or any `apt` in the machine. A full disk. The logs of a service in `/run/salmon-init/log`, which grow without end (sshd's here).
 - A changed declaration on a machine that runs: nothing brings one to it.
 
+## `SreBox.FleetMachine`: machines of one disk that follow one registry by label (feature `d75b731f`)
+
+Guide: `resources/machine-fleet.md`. Binary: `salmon-fleet-machine`; seeds `image` (on the builder, root), `web` and `front` (what a document declares),
+`base` (each machine's own, which it declares itself). `SreBox.DebianMachine` has what it shares with `SreBox.DatabaseMachine`: the disk, a unit under PID 1.
+
+**Load-bearing**
+
+- **A machine knows who it is from qemu alone**: the label from `/proc/cmdline`, the address from the last four bytes of a card's hardware address
+  (`whoAmI`). Anything unclear (two labels, no card, two cards) stops the supervisor with a reason: a guess could take another machine's place.
+- **The network is set up before the loop starts** (`upTree`, in `main'`), because the first thing the loop does is ask the registry. The same seed is the
+  loop's first line, so that it is also tended.
+- **What a document may say is checked in the parser of its words** (`versionProblem`, `backendProblem`), since both go into nginx's configuration, and in
+  `documentProblems` (one service; `web` or `front`; no whole directive, which would pass by the parser). So a bad document is refused whole.
+- **Two cards**: a multicast group for the fleet, and one of qemu's own networks for each machine to reach the registry. On one wire, qemu's built-in router would answer for others.
+- **The registry's address and the key are on the disk.** To change either is a new disk.
+- **The service's configuration is in its notes as a digest**, so that a change restarts it; the file's `ref` stays, so nothing is taken down.
+- `start.sh` and `registry.py` are made from the declaration, and the tests use the very same two files.
+
+**Faults of salmon that the fleet found, all repaired (each has its entry in `salmon-ops`' changelog)**
+
+- `last.follow` in a status document said why a document was refused only until the same round's `backoff`: now `refused`.
+- `Follow.writeCache` renamed without a sync: a machine that was reset at the first answer of a new version, without a registry, came back with the one before.
+- A status named a new document beside the nodes of the one before, all converged (`followedTaken`, `heardTaken`).
+- A binary that was refused stayed in the status as `kept` after a newer document without one was applied.
+
+**Seen and left as it is**
+
+- PID 1's backoff also counts starts after a stop that was asked for. A service whose configuration changes every ten seconds was started up to 1.6 s late.
+- A refused binary stays `kept` in the status when the registry goes back to the very document in force (the same bytes): nothing looks at it again. A document with a new time clears it.
+- A refused document counts as a failed round. So the next good one waits for the longer interval, here up to 10 s, by default up to the follower's cap.
+- The logs of services under `/run/salmon-init/log` and the console grow without end. Here nginx writes only errors.
+- A document that names a new supervisor *and* no longer declares something: the new process does not know of it, so that it stays (read in the code, not
+  run). Publish the two changes one after the other.
+
+**Run (2027-01-02, in throwaway virtual machines of `scripts/remote-build.sh --vm --qemu-tests --init-tests fleet`, qemu with nested KVM):**
+
+- Layer 0: `Test.FleetMachineSpec` (14 cases, 6 of them QuickCheck), and new cases in `Test.StatusSinkSpec`, `Test.FollowSwitchSpec`, `Test.ReportJsonSpec`
+  and `Test.FleetSpec`. Protections taken out one at a time, each was missed (21: a second label or
+  card, the label's shape, the card's prefix, the characters of a version, a backend that is an address, a whole directive, other seeds, one service, a
+  backend named twice, the static program, the private key, the number and the label of `start.sh`, the disk made once, the name of a status file, the
+  restart on a change; and in salmon the refusal said, the refusal over, the refused binary over, the document declared first). Eighteen were missed by
+  one case, a version's characters and the backend's address by two, the card's prefix by three.
+- Layer 3: `Test.FleetMachineVmSpec` (12 cases, 7 minutes; with the programs and the disk made before, about 28). Seven machines of 384 MB and one
+  client that is never off. What a change took: `specs/pull-mode.md`, "How long a change takes". All seven answered 15 to 23 s after the power-on.
+  A reset, a reboot and a power cut without a registry: serving again after 10 to 17 s, from the kept document, with the supervisor that it names.
+- Without `Follow.writeCache`'s sync, "a reset just after a document" failed (not within 90 s). Without `followedTaken`, "the canary first" failed at its
+  first version: the status said that all was well, and the machine answered with the old one.
+- Without the front's `proxy_next_upstream`, one request failed for each web server that was restarted (6 of about 1600 in four of five rounds, 167 in the one where
+  most were away at once). Without `hookDocument`, the document with a network in it was not refused (not within 90 s).
+
+**Not run, or shown by less:**
+
+- Days of uptime; real computers, or machines on more than one; a registry over TLS or a real network; arm64; a run without KVM.
+- A label changed for a machine that has run; two fleets on one computer (they would share the multicast group and the addresses).
+- A reset is qemu's `system_reset`, a power cut the end of its process: what the guest wrote to its disk stays in the host's memory.
+- A new supervisor that reads the old document's words differently. The second one in the tests is the same program with bytes added at its end.
+
 ## `Nodes/InitImage.hs`: salmon-init image assembly, and its boot test (feature `c174f970`)
 
 `specs/salmon-as-init.md` Milestone 1 / Testing 1-2: the place the cargo and the cabal build meet,
@@ -7547,7 +7604,9 @@ monoidal no-op used so dependency-free ops still typecheck uniformly.
   a timer, not a producer**: `sinkReporter` is composed beside the loop's `Reporter Tagged` with
   `reportBoth` and wakes the writer on `ConvergeStop` and `Follow.Injected`; `sinkObserver` is
   handed to `serveObserved` (sequenced after the HTTP server's) and reads the world through the
-  same accessor `/status` does; a tick every interval rewrites it regardless. Nothing about it
+  same accessor `/status` does; a tick every interval rewrites it regardless. **`labels` lists a document once the loop has declared it**
+  (`DocumentTaken` → `followedTaken`), and is read before the nodes, never after: otherwise a new name stands beside old, converged nodes.
+  `refused` (`heardRefused`) is the newest document of a label when it was not taken. Nothing about it
   touches the inbox, so no write ever stands a machine down, and a host gone quiet is one whose
   `written` is old, not one whose file says all is well. A write that fails is `Serve.SinkFailed`
   — once per run of failures, re-armed by the next success, emitted from the sink's thread and
