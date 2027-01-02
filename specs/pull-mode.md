@@ -262,6 +262,25 @@ meaningful use of a unified `Remote` type (today `Self`, `Ssh` and `Rsync`
 each define their own `{user, host}` record): a host is a name plus its
 labels.
 
+#### How long a change takes
+
+Measured by `Test.FleetMachineVmSpec` (2027-01-02): seven small virtual machines on one computer, asking every 5 s, a service whose change
+is a new configuration file and a restart, and a client that sends about 150 requests a second through the front.
+
+| | to the last machine | requests that failed |
+|---|---|---|
+| all six web servers at once, five times | 5.1 to 6.0 s | 0 of about 1500 each time |
+| the canary first, then the other five, three times | the canary's status after 5.3 to 8.1 s, the last machine after 8.9 to 12.2 s | 0 of about 2400 each time |
+| a new supervisor (46 MB) on all seven, no service restarted | 10.0 s | 0 of 1080 |
+| the front itself changed (there is one, and it is restarted) | 3.2 s | 19 of 349, within 0.1 s |
+
+No request failed while web servers restarted because the front asks the next one. A few were late by a second, the time after which it gives up
+on a machine that is gone.
+
+Nothing rolls a change out one machine at a time: within one label every machine takes it at its next round, which the jitter of
+the rounds spreads over about 5 s. Two things were needed for the canary's status to be worth waiting for. It names a document only once the
+loop has declared it (before, the new name stood for a moment beside the old nodes, all converged), and it says why a document was refused.
+
 ### The fetcher is an actor in `history`
 
 Every declaration the fetcher makes is recorded in `history` with its
@@ -279,6 +298,9 @@ HTTP `POST`, or a bucket object keyed by host. Fleet status is then a **fold
 over those objects**, computed by whoever reads the store (a script, the
 web UI, a `salmon-fleet status` subcommand), not by a running service. The
 store is the only shared dependency and it's a dumb one.
+
+*Since feature `d75b731f`:* a label whose newest document was not taken has a `refused` entry in the host's status, with why, until a
+document is taken or the registry has the one in force again. `salmon-fleet status` shows `refused`, and the reasons on standard error.
 
 Same rule as fetching: pushing status is itself an op (a `filecontents`, a
 `Storage` upload), so a sink that's down shows up as a `Failed` node, not a

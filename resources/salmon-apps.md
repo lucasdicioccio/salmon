@@ -84,6 +84,7 @@ entry says so, and says against what.
 | `salmon-minimal-image` | a virtual machine's disk with a kernel, `salmon-init`, a supervisor and one stateless job, and the small disk with a machine's address and secrets | no | images built and booted in qemu, with a stand-in job (Layer 3, opt-in) |
 | `salmon-machine` | the supervisor of such a machine when salmon runs it: the network, then one program; or an interface of any Linux machine | no | booted in qemu, its network nodes also in a network namespace of a Debian (Layers 2 and 3, opt-in) |
 | `salmon-database-machine` | the disk of a Debian without systemd, and what runs in it under `salmon-init`: network, sshd with a key, Postgres | no | booted in qemu, restarted, stopped and cut off with a client writing (Layer 3, opt-in) |
+| `salmon-fleet-machine` | the disk of several such machines, and what runs in them under `salmon-init`: a web server or a front, by a signed document for the machine's label | no | seven at once, changed, refused, switched, reset and cut off with a client asking (Layer 3, opt-in) |
 | `salmon-arm64-build` | a static arm64 build of one of this repository's binaries, compiled under emulation | no | two binaries built in a VM and run under emulation; no real arm64 machine |
 | `salmon-docs-sync` | rebuild, commit and push this website when its sources change | no | runs on this repository |
 
@@ -1519,6 +1520,19 @@ DIR/start.sh
 
 The guide is [`database-machine.md`](database-machine.md). Code:
 [`DatabaseMachine.hs`](../salmon-ops-recipes/src/SreBox/DatabaseMachine.hs).
+
+### salmon-fleet-machine
+
+Several Debian machines without systemd, all from one disk. Each follows one registry and runs what the document of its label
+declares: `web` (a web server) or `front` (one that hands requests on). Its seed `image` makes the disk, `start.sh` and `registry.py`, as root.
+
+```sh
+salmon-fleet-machine config image --out DIR --salmon-init FILE --follow-key KEY.pub | sudo salmon-fleet-machine run up
+DIR/start.sh web 22
+```
+
+The guide is [`machine-fleet.md`](machine-fleet.md). Code:
+[`FleetMachine.hs`](../salmon-ops-recipes/src/SreBox/FleetMachine.hs).
 
 ## Repository tooling
 

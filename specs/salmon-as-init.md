@@ -825,6 +825,11 @@ for something whose failure mode is "the VM does not boot".
    own, not in a shared folder of the host. `Test.DatabaseMachineVmSpec` takes one such machine through a reboot, ctrl-alt-del, a power-off,
    a halt, a shutdown past its deadline and a hard reset, each with a client writing, and counts the rows after it. Guide:
    `resources/database-machine.md`; what was run and what was not: `resources/module-notes.md`.
+8. **A fleet**: several such machines from one disk, each running what a registry says for its label.
+   *Built (feature `d75b731f`):* `SreBox.FleetMachine` (`salmon-fleet-machine`), web servers and a front before them. The machines differ
+   in the label on the kernel's command line and in a card's hardware address, and in nothing else. `Test.FleetMachineVmSpec` takes seven of
+   them through changes, refused documents, a new supervisor, an absent registry, resets and cut cables, with a client asking the
+   front all the while. How long a change took: `specs/pull-mode.md`, "How long a change takes". Guide: `resources/machine-fleet.md`.
 
 ### What "synced, not unmounted" means for the data
 

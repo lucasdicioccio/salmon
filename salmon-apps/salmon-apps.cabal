@@ -254,6 +254,17 @@ executable salmon-database-machine
     ghc-options:      -threaded
     default-language: Haskell2010
 
+-- One machine of a fleet that reads what it runs from a registry, under
+-- salmon-init (SreBox.FleetMachine); linked statically for the disk of all of
+-- them, which its seed `image` makes.
+executable salmon-fleet-machine
+    main-is:          FleetMachineApp.hs
+    build-depends:    base >=4.16.3.0 && <4.23
+                    , salmon-ops-recipes ^>=0.5.0.0
+    hs-source-dirs:   app
+    ghc-options:      -threaded
+    default-language: Haskell2010
+
 executable salmon-pgpair
     main-is:          PgPairApp.hs
     build-depends:    base >=4.16.3.0 && <4.23

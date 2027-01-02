@@ -60,7 +60,6 @@ module SreBox.DatabaseMachine (
 
     -- * The image
     programPath,
-    initConfig,
     bootDocument,
     packages,
     disk,
@@ -72,7 +71,7 @@ module SreBox.DatabaseMachine (
     startScript,
 ) where
 
-import Control.Exception (IOException, evaluate, throwIO, try)
+import Control.Exception (IOException, try)
 import Control.Monad (filterM, forM_, unless, when)
 import Data.Aeson (FromJSON, ToJSON, object, (.=))
 import qualified Data.Aeson as Aeson
@@ -82,7 +81,6 @@ import qualified Data.ByteString.Lazy as LByteString
 import Data.Char (isAscii, isAsciiLower, isControl, isDigit)
 import Data.Functor.Contravariant (contramap)
 import Data.List (isSuffixOf, sortOn)
-import qualified Data.List.NonEmpty as NonEmpty
 import Data.Maybe (isJust, maybeToList)
 import Data.Ord (Down (..))
 import Data.Text (Text)
@@ -93,10 +91,9 @@ import GHC.Generics (Generic)
 import Options.Applicative (Parser, auto, command, helper, info, long, many, metavar, option, optional, progDesc, some, strOption, subparser, value, (<**>))
 import qualified Options.Applicative as Opt
 import Options.Generic (ParseRecord (..))
-import System.Directory (copyFile, doesDirectoryExist, doesFileExist, getFileSize, listDirectory, makeAbsolute, removeFile, renameFile)
+import System.Directory (doesDirectoryExist, doesFileExist, getFileSize, listDirectory, makeAbsolute, removeFile)
 import System.Environment (getExecutablePath, lookupEnv, setEnv)
 import System.FilePath ((</>))
-import qualified System.Posix.Files as Posix
 import System.Posix.Signals (sigINT, sigTERM)
 import System.Process (proc)
 import Text.Read (readMaybe)
@@ -107,7 +104,6 @@ import Salmon.Builtin.Nodes.Binary (execDetached)
 import qualified Salmon.Builtin.Nodes.Certificates as Certificates
 import qualified Salmon.Builtin.Nodes.Daemon as Daemon
 import qualified Salmon.Builtin.Nodes.Debian.Debootstrap as Debootstrap
-import qualified Salmon.Builtin.Nodes.Debian.OS as Debian
 import Salmon.Builtin.Nodes.Debian.Package (Package (..), packagesKept)
 import qualified Salmon.Builtin.Nodes.Filesystem as FS
 import Salmon.Builtin.Nodes.InitImage (InitImage (..), Placement (..), Source (..))
@@ -116,12 +112,11 @@ import qualified Salmon.Builtin.Nodes.Keys as Keys
 import Salmon.Builtin.Nodes.NetInterface (Network (..), Selector (..))
 import qualified Salmon.Builtin.Nodes.NetInterface as Net
 import qualified Salmon.Builtin.Nodes.Postgres as Postgres
-import Salmon.Builtin.Nodes.Qemu (resolveKernelInitrd)
 import Salmon.Builtin.Nodes.Readiness (pgIsReady, untilProbe, waitUntil)
 import qualified Salmon.Builtin.Nodes.Secrets as Secrets
 import Salmon.Builtin.Nodes.SalmonInit (Client, Service (..), service)
 import qualified Salmon.Builtin.Nodes.SalmonInit as SalmonInit
-import Salmon.Builtin.Nodes.SalmonInit.FromSystemd (Converted (..), describeRefusal, fromConfig)
+import Salmon.Builtin.Nodes.SalmonInit.FromSystemd (Converted (..))
 import qualified Salmon.Builtin.Nodes.SalmonInit.Protocol as P
 import qualified Salmon.Builtin.Nodes.Sysctl as Sysctl
 import qualified Salmon.Builtin.Nodes.Systemd as Systemd
@@ -131,11 +126,12 @@ import Salmon.Op.Actions (Actions (..))
 import Salmon.Op.Configure (Configure (..))
 import Salmon.Op.OpGraph (OpGraph (..), inject)
 import Salmon.Op.Ref (mkRef)
-import Salmon.Op.Supervision (Restart (Always), Supervision (..), defaultSupervision, seconds, supervised)
+import Salmon.Op.Supervision (Supervision (..), seconds)
 import Salmon.Op.Track (Track (..))
 import Salmon.Reporter (Reporter, ReporterM (..))
 import qualified Salmon.Reporter.UpDownText as UpDownText
-import SreBox.MinimalImage (sha256File, sha256Text)
+import SreBox.DebianMachine (acceleration, quoted, started, unit, withPath)
+import qualified SreBox.DebianMachine as Machines
 
 role :: Role
 role = defaultRole "salmon-database-machine"
@@ -465,29 +461,6 @@ hbaFile m =
         ["# written by salmon-database-machine", "local all all peer"]
             <> [Text.unwords ["hostssl", m.machine_database, m.machine_database, c, "scram-sha-256"] | c <- m.machine_postgres_from]
 
--- | The services are declared as they would be for systemd, and converted.
-unit :: Text -> Text -> Text -> Text -> FilePath -> FilePath -> [Text] -> Systemd.Config
-unit name what user umask cwd path args =
-    Systemd.Config
-        { Systemd.config_scope = Systemd.System
-        , Systemd.config_unit_dir = "/etc/systemd/system"
-        , Systemd.config_target = name <> ".service"
-        , Systemd.config_unit = Systemd.Unit what "network.target"
-        , Systemd.config_service =
-            Systemd.Service
-                { Systemd.service_type = Systemd.Simple
-                , Systemd.service_user = user
-                , Systemd.service_group = user
-                , Systemd.service_umask = umask
-                , Systemd.service_execStart = Systemd.Start path args
-                , Systemd.service_restart = Systemd.OnFailure
-                , Systemd.service_killmode = Systemd.Process
-                , Systemd.service_working_dir = cwd
-                , Systemd.service_hardening = Systemd.noHardening
-                }
-        , Systemd.config_install = Systemd.Install "multi-user.target"
-        }
-
 sshdUnit :: Systemd.Config
 sshdUnit = unit "sshd" "OpenSSH" "root" "0022" "/" "/usr/sbin/sshd" ["-D", "-e", "-f", Text.pack (configDir </> "sshd_config")]
 
@@ -495,28 +468,6 @@ postgresUnit :: Text -> Systemd.Config
 postgresUnit version =
     unit "postgres" "PostgreSQL" "postgres" "0077" "/var/lib/postgresql" ("/usr/lib/postgresql" </> Text.unpack version </> "bin/postgres") $
         ["-D", "/var/lib/postgresql/" <> version <> "/" <> clusterName, "-c", "config_file=" <> Text.pack (configDir </> "postgresql.conf")]
-
-{- | The unit as a service of PID 1, kept running whatever its exit says.
-What its files say is in its notes, so that a change restarts it.
--}
-started :: Reporter Report -> Client -> Systemd.Config -> Daemon.Stop -> [Text] -> Op
-started r c config stop files = case fromConfig config of
-    -- 'configure' let nothing through that these could be refused for
-    Left why -> op "service-refused" nodeps $ \actions ->
-        actions
-            { ref = mkRef "service-refused" config.config_target
-            , help = "a service that salmon-init cannot run: " <> Text.intercalate "; " (map describeRefusal (NonEmpty.toList why))
-            , up = throwIO (userError "refused")
-            }
-    Right conv ->
-        amendNode (\e -> e{dynamics = supervised defaultSupervision{supRestart = Always} : e.dynamics}) $
-            service (contramap ReportService r) c $
-                let s = conv.converted_service
-                 in s
-                        { service_stop = stop
-                        , service_shorthand = Just ("svc-" <> s.service_spawn.spawn_slot)
-                        , service_notes = s.service_notes <> ["files: " <> FS.hashBytes (Text.encodeUtf8 (Text.concat files))]
-                        }
 
 machineOps :: Reporter Report -> Client -> Machine -> Text -> [Op]
 machineOps r c m version =
@@ -529,14 +480,14 @@ machineOps r c m version =
     write name contents' = FS.filecontents (FS.FileContents (configDir </> name) (contents' :: Text))
 
     -- sshd needs no address to listen, and does not go down with one
-    sshd = started r c sshdUnit (Daemon.Stop sigTERM (seconds 5)) [sshdConfig] `inject` kept "ssh" [hostKey, write "sshd_config" sshdConfig, write "authorized_keys" (Text.unlines m.machine_authorized_keys), FS.dir (FS.Directory "/run/sshd")]
+    sshd = started (contramap ReportService r) c sshdUnit (Daemon.Stop sigTERM (seconds 5)) [sshdConfig] `inject` kept "ssh" [hostKey, write "sshd_config" sshdConfig, write "authorized_keys" (Text.unlines m.machine_authorized_keys), FS.dir (FS.Directory "/run/sshd")]
     hostKey = Keys.sshKey (contramap ReportKeys r) ignoreTrack (Keys.SSHKeyPair Keys.ED25519 configDir "ssh_host_ed25519_key") `inject` notEmpty hostKeyPath
 
     password = Secrets.sharedSecretFile (contramap ReportSecrets r) ignoreTrack (Secrets.Secret Secrets.Hex 24 passwordPath) `inject` notEmpty passwordPath
     cluster = Postgres.createCluster pg ignoreTrack ignoreTrack clusterName 5432
     postgres =
         -- SIGINT: clients are cut off, and the cluster is closed properly
-        started r c (postgresUnit version) (Daemon.Stop sigINT (seconds 20)) [postgresConfig version, hbaFile m]
+        started (contramap ReportService r) c (postgresUnit version) (Daemon.Stop sigINT (seconds 20)) [postgresConfig version, hbaFile m]
             `inject` kept
                 "postgres"
                 [ password
@@ -596,16 +547,6 @@ kept what before =
 programPath :: FilePath
 programPath = "/usr/sbin/salmon-database-machine"
 
--- | Nobody has a password, so there is no login on the console to offer.
-initConfig :: Text
-initConfig =
-    Text.unlines
-        [ "[slot.console]"
-        , "command = none"
-        , "[slot.supervisor]"
-        , "command = " <> Text.pack programPath
-        ]
-
 bootDocument :: Machine -> Text
 bootDocument m =
     Text.decodeUtf8 . LByteString.toStrict . Aeson.encode $
@@ -619,96 +560,35 @@ bootDocument m =
 packages :: [Package]
 packages = Debootstrap.vmEssentials <> [Package "postgresql", Package "openssl", Package "procps"]
 
-treeOf :: Image -> FilePath
-treeOf i = i.image_out </> "tree"
+diskOf :: Image -> Machines.Disk
+diskOf i =
+    Machines.Disk
+        { Machines.disk_out = i.image_out
+        , Machines.disk_init = i.image_init
+        , Machines.disk_program = i.image_program
+        , Machines.disk_program_at = programPath
+        , Machines.disk_files = [("/etc/salmon-init.json", bootDocument i.image_machine)]
+        , Machines.disk_packages = packages
+        , Machines.disk_hostname = i.image_machine.machine_hostname
+        , Machines.disk_size_gb = i.image_size_gb
+        , Machines.disk_kind = "database-machine-disk"
+        }
 
 imageOps :: Reporter Report -> Image -> [Op]
-imageOps r i = packagesKept <$> [disk i assembled, script]
+imageOps r i = packagesKept <$> [Machines.diskOps (contramap ReportTree r) (contramap ReportImage r) (diskOf i), script]
   where
-    out = FS.sharedDir (FS.Directory i.image_out)
-    tree =
-        Debootstrap.hostname (treeOf i) i.image_machine.machine_hostname
-            `inject` (Debootstrap.rootTree (contramap ReportTree r) Debian.debootstrap (Debootstrap.RootTree Debootstrap.Stable (treeOf i) packages) `inject` out)
-    assembled =
-        InitImage.assemble (contramap ReportImage r) tree $
-            InitImage
-                { imageRoot = treeOf i
-                , imageInit = i.image_init
-                , imageExtras =
-                    [ Placement (FromHostFile i.image_program) programPath 0o755
-                    , Placement (Literal initConfig) "/etc/salmon-init.conf" 0o644
-                    , Placement (Literal (bootDocument i.image_machine)) "/etc/salmon-init.json" 0o644
-                    , -- the builder's own, copied by debootstrap: the machine writes its own
-                      Placement (Literal "") "/etc/resolv.conf" 0o644
-                    ]
-                }
     script =
-        (FS.filecontentsWith (FS.Ownership Nothing Nothing (Just 0o755)) (FS.FileContents (i.image_out </> "start.sh") (startScript defaultStart))){predecessors = deps [out]}
+        (FS.filecontentsWith (FS.Ownership Nothing Nothing (Just 0o755)) (FS.FileContents (i.image_out </> "start.sh") (startScript defaultStart))){predecessors = deps [FS.sharedDir (FS.Directory i.image_out)]}
 
--- | What a disk is made from, one line each: the digests of the programs and the texts.
+-- | What a disk is made from ('Machines.diskInputs').
 imageInputs :: Image -> IO [Text]
-imageInputs i = do
-    programs <- mapM (\f -> sha256File f >>= evaluate) [i.image_init, i.image_program]
-    pure $
-        programs
-            <> [ sha256Text initConfig
-               , sha256Text (bootDocument i.image_machine)
-               , Text.unwords [p.pkgName | p <- packages]
-               , tshow i.image_size_gb <> " GB"
-               ]
+imageInputs = Machines.diskInputs . diskOf
 
-{- | The disk of the machine, its kernel and its initrd, from the tree.
-
-A disk that is there is not written again, whatever was declared since: a
-machine that ran on it has its data there. Made from something else, it is a
-failure that says so. @down@ leaves it.
+{- | The disk of the machine, its kernel and its initrd, from the tree: never
+written again once it is there ('Machines.disk').
 -}
 disk :: Image -> Op -> Op
-disk i assembled =
-    op "database-machine-disk" (deps [assembled]) $ \actions ->
-        actions
-            { ref = mkRef "database-machine-disk" path
-            , help = "makes " <> Text.pack path <> ", the disk of a machine, from " <> Text.pack (treeOf i)
-            , notes =
-                [ "ext4, at most " <> tshow i.image_size_gb <> " GB, belongs to the owner of " <> Text.pack i.image_out
-                , "never written again once it is there, and left by down: it holds the machine's data"
-                ]
-            , check = do
-                there <- doesFileExist path
-                if there then same else pure (Failure "there is no disk yet")
-            , up = do
-                there <- doesFileExist path
-                when there $
-                    throwIO (userError (path <> " is there, made from something else, and may hold a machine's data: move it away, or give another --out"))
-                wanted <- imageInputs i
-                (kernel, initrd) <- resolveKernelInitrd (treeOf i)
-                debs <- listDirectory archives
-                forM_ [archives </> d | d <- debs, ".deb" `isSuffixOf` d] removeFile
-                owner <- Posix.getFileStatus i.image_out
-                let give mode f = Posix.setFileMode f mode >> Posix.setOwnerAndGroup f (Posix.fileOwner owner) (Posix.fileGroup owner)
-                copyFile kernel (i.image_out </> "vmlinuz") >> give 0o644 (i.image_out </> "vmlinuz")
-                copyFile initrd (i.image_out </> "initrd.img") >> give 0o644 (i.image_out </> "initrd.img")
-                ByteString.writeFile partial ""
-                give 0o600 partial
-                _ <- execDetached (proc "truncate" ["--size", show i.image_size_gb <> "G", partial])
-                _ <- execDetached (proc "mkfs.ext4" ["-q", "-F", "-L", "machine", "-d", treeOf i, partial])
-                -- first the record, then the disk: a disk without one cannot be
-                Text.writeFile record (Text.unlines wanted)
-                renameFile partial path
-            }
-  where
-    path = i.image_out </> "disk.img"
-    partial = path <> ".partial"
-    record = path <> ".made-from"
-    archives = treeOf i </> "var/cache/apt/archives"
-    same = do
-        wanted <- try (imageInputs i)
-        made <- try (Text.readFile record)
-        pure $ case (wanted, made) of
-            (Right w, Right got) | Text.unlines w == got -> Success
-            (Left (_ :: IOException), _) -> Unknown
-            (_, Left (_ :: IOException)) -> Failure "the disk does not say what it was made from"
-            _ -> Failure "the disk was made from something else"
+disk = Machines.disk . diskOf
 
 -- | How the machine is started in qemu: what the script and the tests share.
 data Start = Start
@@ -748,10 +628,6 @@ startArgs s =
   where
     file f = Text.pack (s.start_dir </> f)
 
--- | With @\/dev\/kvm@, or without.
-acceleration :: Bool -> [Text]
-acceleration kvm = if kvm then ["-enable-kvm", "-cpu", "host"] else ["-cpu", "max"]
-
 startScript :: Start -> Text
 startScript s =
     Text.unlines
@@ -761,12 +637,8 @@ startScript s =
         , "set -eu"
         , "cd \"$(dirname \"$0\")\""
         , "if [ -w /dev/kvm ]; then set -- " <> Text.unwords (acceleration True) <> "; else set -- " <> Text.unwords (acceleration False) <> "; fi"
-        , "exec qemu-system-x86_64 \"$@\" " <> Text.unwords (map quote (startArgs s))
+        , "exec qemu-system-x86_64 \"$@\" " <> Text.unwords (map quoted (startArgs s))
         ]
-  where
-    quote a
-        | Text.all (`elem` (['a' .. 'z'] <> ['A' .. 'Z'] <> ['0' .. '9'] <> "-_=.,:/")) a && not (Text.null a) = a
-        | otherwise = "'" <> Text.replace "'" "'\\''" a <> "'"
 
 -------------------------------------------------------------------------------
 
@@ -782,9 +654,8 @@ say = ReporterM $ \rep -> Text.putStrLn ("salmon-database-machine: node: " <> Te
 main' :: IO ()
 main' = do
     under <- lookupEnv P.channelEnv
-    -- PID 1 gives no environment to speak of, and every tool a node runs is found by PATH
     when (isJust under) $ do
-        setEnv "PATH" "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+        withPath
         -- the encoding of the cluster is the one of the locale it is made in
         setEnv "LC_ALL" "C.UTF-8"
     roleMain role UpDownText.reportText configure (program say)

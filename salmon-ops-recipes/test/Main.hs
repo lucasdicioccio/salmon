@@ -167,6 +167,8 @@ import qualified Test.InitCppSpec as InitCppSpec
 import qualified Test.InitCppVmSpec as InitCppVmSpec
 import qualified Test.DatabaseMachineSpec as DatabaseMachineSpec
 import qualified Test.DatabaseMachineVmSpec as DatabaseMachineVmSpec
+import qualified Test.FleetMachineSpec as FleetMachineSpec
+import qualified Test.FleetMachineVmSpec as FleetMachineVmSpec
 import qualified Test.InitImageSpec as InitImageSpec
 import qualified Test.QemuResolveKernelSpec as QemuResolveKernelSpec
 import qualified Test.RootlessTreeSpec as RootlessTreeSpec
@@ -390,6 +392,7 @@ main = JWTSigningSpec.unlessSigningChild . AccountOrderingSpec.unlessAccountChil
                         , InitCppVmSpec.tests
                         , GeneralMachineVmSpec.tests
                         , DatabaseMachineVmSpec.tests
+                        , FleetMachineVmSpec.tests
                         ]
                 ]
               ]
@@ -548,6 +551,7 @@ main = JWTSigningSpec.unlessSigningChild . AccountOrderingSpec.unlessAccountChil
             , InitCppSpec.tests
             , GeneralMachineSpec.tests
             , DatabaseMachineSpec.tests
+            , FleetMachineSpec.tests
             , FollowSwitchVmSpec.tests
             , RoleSupervisorSpec.tests
             , OrderedShutdownSpec.tests
