@@ -146,9 +146,10 @@ That is a power cut for the machines, which they are made to survive. Start one 
 ## What to expect
 
 With `/dev/kvm`, a machine serves 15 to 25 seconds after its start. A change is on all machines within 5 or 6 seconds, as each asks every 5.
-With the canary first it is 9 to 12. A machine that has just refused a document asks half as often, so the next good one may take up to 12 seconds.
+With the canary first it is 9 to 14. A machine that has just refused a document asks half as often, so the next good one may take up to 12 seconds.
 
-While web servers restart, the front sends requests to the others, and in the tests none failed. The front itself is one machine: when its
+While web servers restart, the front sends requests to the others. In the tests that was enough in 19 of 20 changes of all at once; in one,
+nearly all restarted in the same half second, and 93 requests failed within a second. None failed in nine changes with the canary first. The front itself is one machine: when its
 list of web servers changes, it is restarted, and requests of about a tenth of a second fail.
 
 It was run with seven machines for minutes at a time, all on one computer, never for days.
