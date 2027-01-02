@@ -115,6 +115,7 @@ import qualified Test.MonitoringSpec as MonitoringSpec
 import qualified Test.MonitoringTlsSpec as MonitoringTlsSpec
 import qualified Test.MonitoringSystemdSpec as MonitoringSystemdSpec
 import qualified Test.NginxEdgeSpec as NginxEdgeSpec
+import qualified Test.NtfyServerSpec as NtfyServerSpec
 import qualified Test.EtcdSpec as EtcdSpec
 import qualified Test.PatroniSpec as PatroniSpec
 import qualified Test.PatroniClusterConfigSpec as PatroniClusterConfigSpec
@@ -311,6 +312,7 @@ main = JWTSigningSpec.unlessSigningChild . AccountOrderingSpec.unlessAccountChil
                     , BwrapSpec.userTests
                     , FollowServiceSpec.userTests
                     , OpenBaoSpec.serverTests
+                    , NtfyServerSpec.serverTests
                     ]
                 , sequentialTestGroup "containers (Layer 2)" AllFinish
                   [ -- first, so a -p on it pulls in nothing before it: one
@@ -419,6 +421,7 @@ main = JWTSigningSpec.unlessSigningChild . AccountOrderingSpec.unlessAccountChil
             , DirectiveStdinSpec.tests
             , AgentsExeSpec.tests
             , LlmServerSpec.tests
+            , NtfyServerSpec.tests
             , DatabaseServiceSpec.tests
             , OpenBaoSpec.tests
             , BinaryOutputSpec.tests
